@@ -1456,7 +1456,7 @@ local storageMode, searchToken = false, 0
 
 local function renderPlaylists(rows, status)
 	clearChildren(globalGrid)
-	globalStatus.Text = status
+	globalStatus.Text = status .. ((__TH.Realtime and __TH.Realtime.joined) and " · LIVE" or "")
 	for _, pl in ipairs(rows) do
 		playlistTile(globalGrid, pl, { from = "global", heart = true, onLikeChanged = function() if storageMode then showView("global", true) end end })
 	end
@@ -1603,6 +1603,261 @@ function openPlaylist(pl, from)
 			renderPlaylistView()
 		end)
 	end
+end
+
+
+--========================== REALTIME MUSIC LIBRARY ==========================
+-- Streams public playlist/song INSERT + UPDATE events over Supabase Realtime.
+-- Public rows remain protected by the existing RLS policies. DELETE events are
+-- intentionally not subscribed because Realtime cannot apply row filters to DELETE.
+__TH.Realtime = {
+    socket = nil,
+    running = true,
+    connected = false,
+    joined = false,
+    sequence = 1,
+    joinStarted = 0,
+    lastHeartbeat = 0,
+    refreshQueued = false,
+    lastError = "",
+}
+
+function __TH.RealtimeSend(payload)
+    local rt = __TH.Realtime
+    if not rt.socket then return false end
+    payload.ref = tostring(rt.sequence)
+    if payload.event == "phx_join" then payload.join_ref = payload.ref end
+    rt.sequence = rt.sequence + 1
+    local encoded = __TH.HttpService:JSONEncode(payload)
+    local ok = pcall(function() rt.socket:Send(encoded) end)
+    if not ok then ok = pcall(function() rt.socket.Send(encoded) end) end
+    return ok
+end
+
+function __TH.RealtimeHandleMessage(raw)
+    local ok, message = pcall(function()
+        return __TH.HttpService:JSONDecode(tostring(raw))
+    end)
+    if not ok or type(message) ~= "table" then return end
+
+    local rt = __TH.Realtime
+    local eventName = tostring(message.event or "")
+    local payload = type(message.payload) == "table" and message.payload or {}
+
+    if eventName == "phx_reply" then
+        if payload.status == "ok" then
+            rt.joined = true
+            rt.connected = true
+            if currentView == "global" then
+                globalStatus.Text = tostring(globalStatus.Text):gsub(" · LIVE$", "") .. " · LIVE"
+            end
+        elseif payload.status == "error" then
+            rt.joined = false
+            rt.connected = false
+            rt.lastError = "Realtime channel join was rejected."
+            __TH.warnf(rt.lastError, payload.response)
+        end
+    elseif eventName == "postgres_changes" then
+        local change = type(payload.data) == "table" and payload.data or payload
+        __TH.RealtimeScheduleRefresh(tostring(change.table or ""))
+    elseif eventName == "system" then
+        if payload.status == "error" then
+            rt.lastError = tostring(payload.message or "Realtime subscription reported an error.")
+            __TH.warnf(rt.lastError)
+            rt.joined = false
+            rt.connected = false
+        end
+    elseif eventName == "phx_error" or eventName == "phx_close" then
+        rt.joined = false
+        rt.connected = false
+    end
+end
+
+function __TH.RealtimeScheduleRefresh(tableName)
+    local rt = __TH.Realtime
+    if rt.refreshQueued then return end
+    rt.refreshQueued = true
+    task.delay(0.35, function()
+        rt.refreshQueued = false
+        if not rt.running then return end
+
+        if currentView == "global" and not storageMode then
+            loadGlobal()
+            return
+        end
+
+        if currentView == "playlist" and openState.pl and not openState.mine then
+            local selected = openState.pl
+            task.spawn(function()
+                if tableName == "playlists" then
+                    local okList, list = __TH.Global.publicPlaylists()
+                    if openState.pl ~= selected then return end
+                    local found = nil
+                    if okList and type(list) == "table" then
+                        for _, item in ipairs(list) do
+                            if item.id == selected.id then found = item break end
+                        end
+                    end
+                    if not found then
+                        showView("global", true)
+                        __TH.notify("Music Library", "This playlist is no longer public.")
+                        return
+                    end
+                    openState.pl = found
+                end
+
+                local okSongs, rows = __TH.Global.songs(selected.id)
+                if not openState.pl or openState.pl.id ~= selected.id then return end
+                if okSongs and type(rows) == "table" then
+                    openState.songs = rows
+                    renderPlaylistView()
+                end
+            end)
+        end
+    end)
+end
+
+function __TH.RealtimeCreateSocket()
+    local api = WebSocket or websocket or (syn and syn.websocket) or (http and http.websocket)
+    local connector = nil
+    if type(api) == "function" then
+        connector = api
+    elseif type(api) == "table" then
+        connector = api.connect or api.Connect
+    end
+    if type(connector) ~= "function" then
+        return nil, "This executor does not expose a WebSocket API."
+    end
+
+    local base = tostring(__TH.CONFIG.SUPABASE_URL or ""):gsub("/+$", "")
+    base = base:gsub("^https://", "wss://"):gsub("^http://", "ws://")
+    local key = __TH.urlEncode(__TH.CONFIG.SUPABASE_ANON_KEY or "")
+    local url = base .. "/realtime/v1/websocket?apikey=" .. key .. "&vsn=1.0.0"
+
+    local ok, socket = pcall(connector, url)
+    if (not ok or socket == nil) and type(api) == "table" then
+        ok, socket = pcall(connector, api, url)
+    end
+    if not ok or socket == nil then
+        return nil, tostring(socket or "WebSocket connection failed")
+    end
+    return socket
+end
+
+function __TH.RealtimeCloseSocket()
+    local rt = __TH.Realtime
+    local socket = rt.socket
+    rt.socket = nil
+    rt.connected = false
+    rt.joined = false
+    if socket then
+        pcall(function() socket:Close() end)
+        pcall(function() socket.Close() end)
+    end
+end
+
+function __TH.RealtimeAttach(socket)
+    local okMessage = pcall(function()
+        local signal = socket.OnMessage or socket.onmessage
+        signal:Connect(function(message)
+            __TH.RealtimeHandleMessage(message)
+        end)
+    end)
+    pcall(function()
+        local closeSignal = socket.OnClose or socket.onclose
+        closeSignal:Connect(function()
+            __TH.Realtime.connected = false
+            __TH.Realtime.joined = false
+        end)
+    end)
+    return okMessage
+end
+
+function __TH.RealtimeJoin()
+    return __TH.RealtimeSend({
+        topic = "realtime:public:toxic-hub-music-library",
+        event = "phx_join",
+        payload = {
+            config = {
+                broadcast = { ack = false, self = false },
+                presence = { enabled = false, key = "" },
+                private = false,
+                postgres_changes = {
+                    { event = "INSERT", schema = "public", table = "playlists" },
+                    { event = "UPDATE", schema = "public", table = "playlists" },
+                    { event = "INSERT", schema = "public", table = "songs" },
+                    { event = "UPDATE", schema = "public", table = "songs" },
+                },
+            },
+        },
+    })
+end
+
+function __TH.RealtimeStart()
+    local rt = __TH.Realtime
+    if not __TH.SBEnabled() then return end
+    rt.running = true
+
+    -- Fallback refresh is used only when the executor has no WebSocket support
+    -- or the socket drops. Live WebSocket events remain the primary mechanism.
+    task.spawn(function()
+        while rt.running do
+            task.wait(12)
+            if rt.running and not rt.connected then
+                if currentView == "global" and not storageMode then
+                    loadGlobal()
+                elseif currentView == "playlist" and openState.pl and not openState.mine then
+                    __TH.RealtimeScheduleRefresh("songs")
+                end
+            end
+        end
+    end)
+
+    while rt.running do
+        local socket, err = __TH.RealtimeCreateSocket()
+        if socket then
+            rt.socket = socket
+            rt.connected = true
+            rt.joined = false
+            rt.sequence = 1
+            if __TH.RealtimeAttach(socket) then
+                if not __TH.RealtimeJoin() then
+                    rt.lastError = "Could not send the Realtime join message."
+                    rt.connected = false
+                else
+                    rt.joinStarted = os.clock()
+                    rt.lastHeartbeat = rt.joinStarted
+                end
+                while rt.running and rt.socket == socket and rt.connected do
+                    task.wait(1)
+                    if not rt.joined and os.clock() - rt.joinStarted > 15 then
+                        rt.lastError = "Realtime channel join timed out."
+                        rt.connected = false
+                    elseif rt.joined and os.clock() - rt.lastHeartbeat >= 20 then
+                        local heartbeatOk = __TH.RealtimeSend({
+                            topic = "phoenix",
+                            event = "heartbeat",
+                            payload = {},
+                        })
+                        rt.lastHeartbeat = os.clock()
+                        if not heartbeatOk then rt.connected = false end
+                    end
+                end
+            else
+                rt.lastError = "WebSocket API has no OnMessage event."
+                rt.connected = false
+            end
+            __TH.RealtimeCloseSocket()
+        else
+            rt.lastError = tostring(err)
+        end
+        if rt.running then task.wait(5) end
+    end
+end
+
+function __TH.RealtimeStop()
+    __TH.Realtime.running = false
+    __TH.RealtimeCloseSocket()
 end
 
 -- MINI PLAYER + FULL PLAYER
@@ -2045,6 +2300,7 @@ function __TH.Hub:AddSocialPresets(links)
 end
 function __TH.Hub:Destroy()
 	__TH.Player.token = __TH.Player.token + 1
+	__TH.RealtimeStop()
 	pcall(function() __TH.sound:Stop() end)
 	__TH.Stars.stop(); __TH.flushData()
 	if __TH.genv.__ToxicHub == self then __TH.genv.__ToxicHub = nil end
@@ -2069,6 +2325,7 @@ __TH.Hub:AddSocialPresets(__TH.CONFIG.SOCIAL_LINKS)
 __TH.genv.__ToxicHub = __TH.Hub
 __TH.loadData(); loadSpotifySession(); __TH.initImageCache(); __TH.Lib.allSong(); refreshHome(); showView("home")
 task.spawn(__TH.Lib.syncDirty)
+task.spawn(__TH.RealtimeStart)
 if not __TH.CAP.request then __TH.notify("Executor", "request/http_request missing: Supabase + URL songs disabled", 6) end
 if not __TH.CAP.write then __TH.notify("Executor", "writefile family missing: no local cache", 6) end
 if __TH.CAP.write and not __TH.CAP.delete then __TH.notify("Executor", "listfiles/delfile missing: cached images are NOT auto-deleted", 6) end
