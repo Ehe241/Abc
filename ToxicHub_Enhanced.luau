@@ -408,7 +408,7 @@ end
 
 --========================== 7. SUPABASE REST CLIENT ==========================
 __TH.SB = {}
-function __TH.SB.enabled()
+local function __TH.SB.enabled()
 	return __TH.CAP.request and __TH.CONFIG.SUPABASE_URL:match("^https://") ~= nil and __TH.CONFIG.SUPABASE_ANON_KEY ~= ""
 end
 function __TH.supabaseBase()
