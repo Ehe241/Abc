@@ -646,19 +646,26 @@ function __TH.isPointer(i) return i.UserInputType == Enum.UserInputType.MouseBut
 function __TH.isMove(i, active)
 	return i == active or (i.UserInputType == Enum.UserInputType.MouseMovement and active.UserInputType == Enum.UserInputType.MouseButton1)
 end
-function __TH.makeDraggable(handle, target)
+function __TH.makeDraggable(handle, target, canStart)
 	local active, startPos, origin
 	handle.InputBegan:Connect(function(i)
-		if __TH.isPointer(i) then
-			__TH.toTopLeft(target); active, startPos, origin = i, i.Position, target.Position
-			i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End and active == i then active = nil end end)
+		if __TH.isPointer(i) and (not canStart or canStart(i)) then
+			local absolute = target.AbsolutePosition - __TH.root.AbsolutePosition
+			active, startPos, origin = i, i.Position, absolute
+			target.AnchorPoint = Vector2.zero
+			target.Position = UDim2.fromOffset(absolute.X, absolute.Y)
 		end
 	end)
 	__TH.track(__TH.UIS.InputChanged:Connect(function(i)
 		if active and __TH.isMove(i, active) then
 			local d, rs, sz = i.Position - startPos, __TH.root.AbsoluteSize, target.AbsoluteSize
-			target.Position = UDim2.fromOffset(math.clamp(origin.X.Offset + d.X, 0, math.max(0, rs.X - sz.X)),
-				math.clamp(origin.Y.Offset + d.Y, 0, math.max(0, rs.Y - sz.Y)))
+			target.Position = UDim2.fromOffset(math.clamp(origin.X + d.X, 0, math.max(0, rs.X - sz.X)),
+				math.clamp(origin.Y + d.Y, 0, math.max(0, rs.Y - sz.Y)))
+		end
+	end))
+	__TH.track(__TH.UIS.InputEnded:Connect(function(i)
+		if active and (i == active or (active.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then
+			active = nil
 		end
 	end))
 end
@@ -666,17 +673,24 @@ function __TH.makeResizable(handle, target, minV, maxV)
 	local active, startPos, startSize
 	handle.InputBegan:Connect(function(i)
 		if __TH.isPointer(i) then
-			__TH.toTopLeft(target); active, startPos, startSize = i, i.Position, target.AbsoluteSize
-			i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End and active == i then active = nil end end)
+			__TH.toTopLeft(target)
+			active, startPos, startSize = i, i.Position, target.AbsoluteSize
 		end
 	end)
 	__TH.track(__TH.UIS.InputChanged:Connect(function(i)
 		if active and __TH.isMove(i, active) then
 			local d = i.Position - startPos
 			local room = __TH.root.AbsoluteSize - (target.AbsolutePosition - __TH.root.AbsolutePosition)
-			local w = math.clamp(startSize.X + d.X, minV.X, math.max(minV.X, math.min(maxV.X, room.X)))
-			local h = math.clamp(startSize.Y + d.Y, minV.Y, math.max(minV.Y, math.min(maxV.Y, room.Y)))
+			local maxW = math.max(minV.X, math.min(maxV.X, room.X))
+			local maxH = math.max(minV.Y, math.min(maxV.Y, room.Y))
+			local w = math.clamp(startSize.X + d.X, minV.X, maxW)
+			local h = math.clamp(startSize.Y + d.Y, minV.Y, maxH)
 			target.Size = UDim2.fromOffset(w, h)
+		end
+	end))
+	__TH.track(__TH.UIS.InputEnded:Connect(function(i)
+		if active and (i == active or (active.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1)) then
+			active = nil
 		end
 	end))
 end
@@ -1704,7 +1718,7 @@ __TH.CompactPlayer.card = __TH.new("Frame", {
 	Size = UDim2.fromOffset(304, 204), BackgroundColor3 = Color3.fromRGB(7, 10, 16),
 	BorderSizePixel = 0, ClipsDescendants = true, Visible = false, ZIndex = 70,
 }, __TH.root)
-__TH.corner(__TH.CompactPlayer.card, 14)
+__TH.corner(__TH.CompactPlayer.card, 18)
 __TH.stroke(__TH.CompactPlayer.card, __TH.C.gold, 1.2, 0.22)
 -- Keep the user's chosen size when the viewport changes; only clamp if it no longer fits.
 local compactMinSize = Vector2.new(220, 188)
@@ -1734,51 +1748,60 @@ __TH.CompactPlayer.artArea = __TH.new("Frame", {
 	Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 112),
 	Active = true, ClipsDescendants = true, ZIndex = 71,
 }, __TH.CompactPlayer.card)
-__TH.corner(__TH.CompactPlayer.artArea, 13)
+__TH.corner(__TH.CompactPlayer.artArea, 18)
 __TH.CompactPlayer.art = __TH.new("ImageLabel", {
 	BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1),
 	ScaleType = Enum.ScaleType.Crop, Image = "", ZIndex = 71,
 }, __TH.CompactPlayer.artArea)
+__TH.corner(__TH.CompactPlayer.art, 18)
 __TH.CompactPlayer.tint = __TH.new("Frame", {
 	BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.66,
 	BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 72,
 }, __TH.CompactPlayer.artArea)
+__TH.corner(__TH.CompactPlayer.tint, 18)
+__TH.CompactPlayer.dragSurface = __TH.new("TextButton", {
+	Name = "MiniPlayerDragSurface", Text = "", AutoButtonColor = false,
+	BackgroundTransparency = 1, BorderSizePixel = 0,
+	Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1),
+	Active = true, ZIndex = 73,
+}, __TH.CompactPlayer.artArea)
 __TH.CompactPlayer.placeholder = __TH.ico(__TH.CompactPlayer.artArea, "music", 34, __TH.CENTER, Color3.fromRGB(225, 242, 255), Vector2.new(0.5, 0.5))
-__TH.CompactPlayer.placeholder.ZIndex = 73
+__TH.CompactPlayer.placeholder.ZIndex = 74
 __TH.CompactPlayer.art:GetPropertyChangedSignal("Image"):Connect(function()
 	__TH.CompactPlayer.placeholder.Visible = __TH.CompactPlayer.art.Image == ""
 end)
 __TH.CompactPlayer.controls = __TH.new("Frame", {
 	BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.36,
-	BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 74,
+	BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 75,
 }, __TH.CompactPlayer.artArea)
+__TH.corner(__TH.CompactPlayer.controls, 18)
 __TH.CompactPlayer.prevButton, __TH.CompactPlayer.prevIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "skip-back", 38,
 	UDim2.new(0.5, -66, 0.5, 0), function() __TH.Player.advance(-1, false) end,
-	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.55 })
-__TH.CompactPlayer.prevIcon.ZIndex = 76
+	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 76, Scale = 0.55 })
+__TH.CompactPlayer.prevIcon.ZIndex = 77
 __TH.CompactPlayer.playButton, __TH.CompactPlayer.playIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "play", 48,
 	UDim2.new(0.5, 0, 0.5, 0), function() __TH.Player.toggle() end,
-	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(245, 249, 255), Hover = __TH.C.gold, IconColor = Color3.fromRGB(5, 10, 18), Z = 75, Scale = 0.56 })
-__TH.CompactPlayer.playIcon.ZIndex = 76
+	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(245, 249, 255), Hover = __TH.C.gold, IconColor = Color3.fromRGB(5, 10, 18), Z = 76, Scale = 0.56 })
+__TH.CompactPlayer.playIcon.ZIndex = 77
 __TH.CompactPlayer.nextButton, __TH.CompactPlayer.nextIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "skip-forward", 38,
 	UDim2.new(0.5, 66, 0.5, 0), function() __TH.Player.advance(1, false) end,
-	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.55 })
-__TH.CompactPlayer.nextIcon.ZIndex = 76
+	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 76, Scale = 0.55 })
+__TH.CompactPlayer.nextIcon.ZIndex = 77
 __TH.CompactPlayer.openMusicButton, __TH.CompactPlayer.openMusicIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "music-2", 28,
 	UDim2.new(1, -76, 0, 8), function() __TH.MusicUI.Open() end,
-	{ Anchor = Vector2.new(1, 0), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.5 })
-__TH.CompactPlayer.openMusicIcon.ZIndex = 76
+	{ Anchor = Vector2.new(1, 0), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 76, Scale = 0.5 })
+__TH.CompactPlayer.openMusicIcon.ZIndex = 77
 __TH.CompactPlayer.openHubButton, __TH.CompactPlayer.openHubIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "house", 28,
 	UDim2.new(1, -42, 0, 8), function() setHubVisible(true) end,
-	{ Anchor = Vector2.new(1, 0), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.5 })
-__TH.CompactPlayer.openHubIcon.ZIndex = 76
+	{ Anchor = Vector2.new(1, 0), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 76, Scale = 0.5 })
+__TH.CompactPlayer.openHubIcon.ZIndex = 77
 __TH.CompactPlayer.hideButton, __TH.CompactPlayer.hideIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "x", 28,
 	UDim2.new(1, -8, 0, 8), function()
 		__TH.CompactPlayer.manualState = "hidden"
 		if __TH.UpdateCompactPlayer then __TH.UpdateCompactPlayer() end
 	end,
-	{ Anchor = Vector2.new(1, 0), Color = __TH.C.crimsonDim, Hover = __TH.C.red, Z = 75, Scale = 0.5 })
-__TH.CompactPlayer.hideIcon.ZIndex = 76
+	{ Anchor = Vector2.new(1, 0), Color = __TH.C.crimsonDim, Hover = __TH.C.red, Z = 76, Scale = 0.5 })
+__TH.CompactPlayer.hideIcon.ZIndex = 77
 __TH.CompactPlayer.title = __TH.label(__TH.CompactPlayer.card, {
 	Text = "", Size = 13, Bold = true, Pos = UDim2.fromOffset(12, 117),
 	Dim = UDim2.new(1, -24, 0, 19), Z = 76,
@@ -1814,12 +1837,16 @@ __TH.CompactPlayer.resizeGrip = __TH.new("TextButton", {
 	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -3, 1, -3),
 	Size = UDim2.fromOffset(22, 22), ZIndex = 80,
 }, __TH.CompactPlayer.card)
-__TH.corner(__TH.CompactPlayer.resizeGrip, 7)
+__TH.corner(__TH.CompactPlayer.resizeGrip, 10)
 __TH.stroke(__TH.CompactPlayer.resizeGrip, __TH.C.gold, 1, 0.45)
 local resizeMark = __TH.ico(__TH.CompactPlayer.resizeGrip, "chevron-down", 13, __TH.CENTER, __TH.C.gold, Vector2.new(0.5, 0.5))
 resizeMark.Rotation = -45
 resizeMark.ZIndex = 81
 __TH.makeResizable(__TH.CompactPlayer.resizeGrip, __TH.CompactPlayer.card, compactMinSize, compactMaxSize)
+
+-- Drag from the cover surface. The hover controls render above this surface,
+-- so clicking Previous / Play / Next / window buttons will not start a drag.
+__TH.makeDraggable(__TH.CompactPlayer.dragSurface, __TH.CompactPlayer.card)
 
 -- Reflow the artwork and track details as the card changes size.
 local function layoutCompactPlayer()
@@ -1839,11 +1866,11 @@ function __TH.setCompactHover(visible)
 	__TH.CompactPlayer.controls.Visible = visible
 	__TH.tw(__TH.CompactPlayer.tint, 0.12, { BackgroundTransparency = visible and 0.38 or 0.66 })
 end
-__TH.CompactPlayer.artArea.MouseEnter:Connect(function() __TH.setCompactHover(true) end)
-__TH.CompactPlayer.artArea.MouseLeave:Connect(function()
+__TH.CompactPlayer.dragSurface.MouseEnter:Connect(function() __TH.setCompactHover(true) end)
+__TH.CompactPlayer.dragSurface.MouseLeave:Connect(function()
 	if not __TH.UIS.TouchEnabled then __TH.setCompactHover(false) end
 end)
-__TH.CompactPlayer.artArea.InputBegan:Connect(function(i)
+__TH.CompactPlayer.dragSurface.InputBegan:Connect(function(i)
 	if i.UserInputType == Enum.UserInputType.Touch then
 		__TH.setCompactHover(not __TH.CompactPlayer.controls.Visible)
 	end
