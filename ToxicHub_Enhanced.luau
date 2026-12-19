@@ -961,8 +961,7 @@ local function responsiveHub()
 	end
 end
 __TH.win:GetPropertyChangedSignal("AbsoluteSize"):Connect(responsiveHub)
-__TH.win:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitSession)
-fitSession(); task.defer(responsiveHub)
+task.defer(responsiveHub)
 
 local pageTitle = __TH.label(main, { Text = "", Size = 19, Bold = true, Pos = UDim2.fromOffset(12, 8), Dim = UDim2.new(1, -24, 0, 26) })
 __TH.new("Frame", { BackgroundColor3 = __TH.C.crimson, BorderSizePixel = 0, Position = UDim2.fromOffset(12, 36), Size = UDim2.fromOffset(34, 2) }, main)
