@@ -408,7 +408,7 @@ end
 
 --========================== 7. SUPABASE REST CLIENT ==========================
 __TH.SB = {}
-function SB.enabled()
+function __TH.SB.enabled()
 	return __TH.CAP.request and __TH.CONFIG.SUPABASE_URL:match("^https://") ~= nil and __TH.CONFIG.SUPABASE_ANON_KEY ~= ""
 end
 function __TH.supabaseBase()
@@ -416,7 +416,7 @@ function __TH.supabaseBase()
 	u = u:gsub("/rest/v1$", "")
 	return u
 end
-function SB.call(method, path, body, prefer)
+function __TH.SB.call(method, path, body, prefer)
 	if not __TH.SB.enabled() then return false, "Supabase not configured" end
 	local headers = {
 		["apikey"] = __TH.CONFIG.SUPABASE_ANON_KEY, ["Content-Type"] = "application/json",
@@ -449,18 +449,18 @@ function __TH.cleanTerm(t) return __TH.urlEncode((tostring(t):gsub("[%*%(%),\"\\
 
 __TH.Global = {}
 __TH.ME = __TH.urlEncode(__TH.USER_ID)
-function Global.publicPlaylists() return __TH.SB.call("GET", "playlists?is_public=eq.true&order=created_at.desc&limit=40") end
-function Global.search(term)
+function __TH.Global.publicPlaylists() return __TH.SB.call("GET", "playlists?is_public=eq.true&order=created_at.desc&limit=40") end
+function __TH.Global.search(term)
 	local t = __TH.cleanTerm(term)
 	if t == "" then return __TH.Global.publicPlaylists() end
 	return __TH.SB.call("GET", string.format("playlists?is_public=eq.true&or=(name.ilike.*%s*,creator_name.ilike.*%s*)&order=created_at.desc&limit=40", t, t))
 end
-function Global.songs(playlistId)
+function __TH.Global.songs(playlistId)
 	if not __TH.isUuid(playlistId) then return false, "bad id" end
 	return __TH.SB.call("GET", "songs?playlist_id=eq." .. playlistId .. "&is_public=eq.true&order=position.asc,created_at.asc")
 end
-function Global.autoplayPool() return __TH.SB.call("GET", "songs?is_public=eq.true&order=created_at.desc&limit=50") end
-function Global.pushPlaylist(pl, songs)
+function __TH.Global.autoplayPool() return __TH.SB.call("GET", "songs?is_public=eq.true&order=created_at.desc&limit=50") end
+function __TH.Global.pushPlaylist(pl, songs)
 	local ok, err = __TH.SB.call("POST", "playlists?on_conflict=id", { __TH.remotePlaylist(pl) }, "resolution=merge-duplicates,return=minimal")
 	if not ok then return false, err end
 	if #songs > 0 then
@@ -470,41 +470,41 @@ function Global.pushPlaylist(pl, songs)
 	end
 	return true
 end
-function Global.pushSong(s)
+function __TH.Global.pushSong(s)
 	return __TH.SB.call("POST", "songs?on_conflict=id", { __TH.remoteSong(s) }, "resolution=merge-duplicates,return=minimal")
 end
-function Global.unpublish(plId)
+function __TH.Global.unpublish(plId)
 	if not __TH.isUuid(plId) then return false, "bad id" end
 	local ok, err = __TH.SB.call("PATCH", string.format("playlists?id=eq.%s&owner_id=eq.%s", plId, __TH.ME), { is_public = false }, "return=minimal")
 	if not ok then return false, err end
 	return __TH.SB.call("PATCH", string.format("songs?playlist_id=eq.%s&owner_id=eq.%s", plId, __TH.ME), { is_public = false }, "return=minimal")
 end
-function Global.deleteSong(id)
+function __TH.Global.deleteSong(id)
 	if not __TH.isUuid(id) then return false end
 	return __TH.SB.call("DELETE", string.format("songs?id=eq.%s&owner_id=eq.%s", id, __TH.ME), nil, "return=minimal")
 end
-function Global.deletePlaylist(id)
+function __TH.Global.deletePlaylist(id)
 	if not __TH.isUuid(id) then return false end
 	return __TH.SB.call("DELETE", string.format("playlists?id=eq.%s&owner_id=eq.%s", id, __TH.ME), nil, "return=minimal")
 end
-function Global.likes() return __TH.SB.call("GET", string.format("playlist_likes?user_id=eq.%s&select=playlist_id,playlists(*)&order=created_at.desc", __TH.ME)) end
-function Global.like(plId)
+function __TH.Global.likes() return __TH.SB.call("GET", string.format("playlist_likes?user_id=eq.%s&select=playlist_id,playlists(*)&order=created_at.desc", __TH.ME)) end
+function __TH.Global.like(plId)
 	return __TH.SB.call("POST", "playlist_likes?on_conflict=user_id,playlist_id", { user_id = __TH.USER_ID, playlist_id = plId }, "resolution=ignore-duplicates,return=minimal")
 end
-function Global.unlike(plId)
+function __TH.Global.unlike(plId)
 	if not __TH.isUuid(plId) then return false end
 	return __TH.SB.call("DELETE", string.format("playlist_likes?user_id=eq.%s&playlist_id=eq.%s", __TH.ME, plId), nil, "return=minimal")
 end
 
 --========================== 8. LIBRARY (my playlists / songs / likes) ==========================
 __TH.Lib = {}
-function Lib.allSong()
+function __TH.Lib.allSong()
 	for _, p in ipairs(__TH.data.playlists) do if p.system and p.owner_id == __TH.USER_ID then return p end end
 	local p = { id = __TH.guid(), owner_id = __TH.USER_ID, creator_name = __TH.CREATOR, name = "All song", cover = "", is_public = false, system = true }
 	table.insert(__TH.data.playlists, p); __TH.saveData()
 	return p
 end
-function Lib.myPlaylists()
+function __TH.Lib.myPlaylists()
 	__TH.Lib.allSong()
 	local out = {}
 	for _, p in ipairs(__TH.data.playlists) do if p.owner_id == __TH.USER_ID then out[#out + 1] = p end end
@@ -514,19 +514,19 @@ function Lib.myPlaylists()
 	end)
 	return out
 end
-function Lib.findPlaylist(id) for _, p in ipairs(__TH.data.playlists) do if p.id == id then return p end end end
-function Lib.songsOf(plId)
+function __TH.Lib.findPlaylist(id) for _, p in ipairs(__TH.data.playlists) do if p.id == id then return p end end end
+function __TH.Lib.songsOf(plId)
 	local out = {}
 	for _, s in ipairs(__TH.data.songs) do if s.playlist_id == plId and s.owner_id == __TH.USER_ID then out[#out + 1] = s end end
 	table.sort(out, function(a, b) if (a.position or 0) ~= (b.position or 0) then return (a.position or 0) < (b.position or 0) end return (a.ts or 0) < (b.ts or 0) end)
 	return out
 end
-function Lib.allMySongs()
+function __TH.Lib.allMySongs()
 	local out = {}
 	for _, s in ipairs(__TH.data.songs) do if s.owner_id == __TH.USER_ID then out[#out + 1] = s end end
 	return out
 end
-function Lib.createPlaylist(args)
+function __TH.Lib.createPlaylist(args)
 	local name = tostring(args.name or ""):gsub("^%s+", ""):gsub("%s+$", "")
 	if name == "" or #name > 80 then return nil, "name must be 1-80 chars" end
 	local cover, cerr = __TH.normalizeCover(args.cover)
@@ -536,7 +536,7 @@ function Lib.createPlaylist(args)
 	return p
 end
 -- RULE: only my own songs may live in my own playlists
-function Lib.addExisting(song, plId)
+function __TH.Lib.addExisting(song, plId)
 	local pl = __TH.Lib.findPlaylist(plId)
 	if not pl or pl.owner_id ~= __TH.USER_ID then return false, "unknown playlist" end
 	if type(song) ~= "table" or song.owner_id ~= __TH.USER_ID then return false, "cannot add another creator's song to your playlist" end
@@ -545,7 +545,7 @@ function Lib.addExisting(song, plId)
 	__TH.saveData()
 	return true
 end
-function Lib.addSong(args)
+function __TH.Lib.addSong(args)
 	local pl = args.playlistId and __TH.Lib.findPlaylist(args.playlistId) or __TH.Lib.allSong()
 	if not pl or pl.owner_id ~= __TH.USER_ID then return nil, "unknown playlist" end
 	local title = tostring(args.title or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -566,7 +566,7 @@ function Lib.addSong(args)
 	if pl.is_public then task.spawn(function() local ok, e = __TH.Global.pushSong(s); if not ok then pl.dirty = true; __TH.saveData(); __TH.warnf("song sync:", e) end end) end
 	return s
 end
-function Lib.setPublic(pl, value)
+function __TH.Lib.setPublic(pl, value)
 	pl.is_public = value
 	local songs = __TH.Lib.songsOf(pl.id)
 	for _, s in ipairs(songs) do s.is_public = value end
@@ -577,7 +577,7 @@ function Lib.setPublic(pl, value)
 	pl.dirty = not ok; __TH.saveData()
 	return ok, err
 end
-function Lib.syncDirty()
+function __TH.Lib.syncDirty()
 	if not __TH.SB.enabled() then return end
 	for _, p in ipairs(__TH.Lib.myPlaylists()) do
 		if p.dirty then
@@ -588,7 +588,7 @@ function Lib.syncDirty()
 	end
 	__TH.saveData()
 end
-function Lib.deleteSong(id)
+function __TH.Lib.deleteSong(id)
 	for i, s in ipairs(__TH.data.songs) do
 		if s.id == id and s.owner_id == __TH.USER_ID then
 			table.remove(__TH.data.songs, i); __TH.saveData()
@@ -598,7 +598,7 @@ function Lib.deleteSong(id)
 	end
 	return false
 end
-function Lib.deletePlaylist(id)
+function __TH.Lib.deletePlaylist(id)
 	local pl = __TH.Lib.findPlaylist(id)
 	if not pl or pl.system or pl.owner_id ~= __TH.USER_ID then return false end
 	for i = #__TH.data.songs, 1, -1 do if __TH.data.songs[i].playlist_id == id then table.remove(__TH.data.songs, i) end end
@@ -607,8 +607,8 @@ function Lib.deletePlaylist(id)
 	if __TH.SB.enabled() then task.spawn(__TH.Global.deletePlaylist, id) end
 	return true
 end
-function Lib.isLiked(id) return __TH.data.likes[id] ~= nil end
-function Lib.toggleLike(pl) -- yields on network; call inside task.spawn
+function __TH.Lib.isLiked(id) return __TH.data.likes[id] ~= nil end
+function __TH.Lib.toggleLike(pl) -- yields on network; call inside task.spawn
 	if pl.owner_id == __TH.USER_ID then return false end
 	if __TH.data.likes[pl.id] then
 		__TH.data.likes[pl.id] = nil; __TH.saveData()
@@ -619,7 +619,7 @@ function Lib.toggleLike(pl) -- yields on network; call inside task.spawn
 	end
 	return true
 end
-function Lib.likedList()
+function __TH.Lib.likedList()
 	local out = {}
 	for _, p in pairs(__TH.data.likes) do out[#out + 1] = p end
 	table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
@@ -717,7 +717,7 @@ __TH.Player = { queue = {}, order = {}, pos = 0, current = nil, ctx = nil, shuff
 	history = {}, external = {}, externalAt = -1e9, token = 0, failures = 0, state = "stopped", listeners = {} }
 function __TH.emit() for _, f in ipairs(__TH.Player.listeners) do pcall(f) end end
 
-function Player.refreshExternal()
+function __TH.Player.refreshExternal()
 	if not __TH.SB.enabled() or os.clock() - __TH.Player.externalAt < 300 then return end
 	__TH.Player.externalAt = os.clock()
 	task.spawn(function()
@@ -725,7 +725,7 @@ function Player.refreshExternal()
 		if ok and type(rows) == "table" then __TH.Player.external = rows end
 	end)
 end
-function Player.rebuildOrder(cur)
+function __TH.Player.rebuildOrder(cur)
 	local n = #__TH.Player.queue
 	local order = {}
 	for i = 1, n do order[i] = i end
@@ -736,7 +736,7 @@ function Player.rebuildOrder(cur)
 	__TH.Player.order, __TH.Player.pos = order, 1
 	for i, v in ipairs(order) do if v == cur then __TH.Player.pos = i break end end
 end
-function Player.load(song, skipHistory)
+function __TH.Player.load(song, skipHistory)
 	__TH.Player.token = __TH.Player.token + 1
 	local tok = __TH.Player.token
 	if __TH.Player.current and not skipHistory then
@@ -771,13 +771,13 @@ function Player.load(song, skipHistory)
 	end)
 	__TH.Player.refreshExternal()
 end
-function Player.setQueue(songs, startIdx, ctx)
+function __TH.Player.setQueue(songs, startIdx, ctx)
 	if #songs == 0 then return end
 	__TH.Player.queue, __TH.Player.ctx, __TH.Player.history = songs, ctx, {}
 	__TH.Player.rebuildOrder(startIdx)
 	__TH.Player.load(songs[startIdx])
 end
-function Player.pickNext()
+function __TH.Player.pickNext()
 	local cur = __TH.Player.current
 	local pool = {}
 	for _, s in ipairs(__TH.Lib.allMySongs()) do if not cur or s.id ~= cur.id then pool[#pool + 1] = s end end
@@ -788,7 +788,7 @@ function Player.pickNext()
 	local extCount = #pool - ownCount
 	return __TH.pickWeighted(pool, function(s) return __TH.songWeight(s.owner_id == __TH.USER_ID, ownCount, extCount) end, math.random)
 end
-function Player.advance(dir, auto)
+function __TH.Player.advance(dir, auto)
 	if not __TH.Player.current then return end
 	if auto and __TH.Player.repeatOne then __TH.sound.TimePosition = 0; __TH.sound:Play(); __TH.Player.state = "playing"; __TH.emit() return end
 	local n = #__TH.Player.order
@@ -812,30 +812,30 @@ function Player.advance(dir, auto)
 	if __TH.Player.pos < n then __TH.Player.pos = __TH.Player.pos + 1; __TH.Player.load(__TH.Player.queue[__TH.Player.order[__TH.Player.pos]])
 	else __TH.Player.state = "stopped"; __TH.emit() end
 end
-function Player.toggle()
+function __TH.Player.toggle()
 	if __TH.Player.state == "playing" then __TH.sound:Pause(); __TH.Player.state = "paused"
 	elseif __TH.Player.state == "paused" then __TH.sound:Resume(); __TH.Player.state = "playing"
 	elseif __TH.Player.current then __TH.Player.load(__TH.Player.current, true) end
 	__TH.emit()
 end
-function Player.setShuffle(v)
+function __TH.Player.setShuffle(v)
 	__TH.Player.shuffle = v
 	local idx = __TH.Player.order[__TH.Player.pos]
 	if idx then __TH.Player.rebuildOrder(idx) end
 	__TH.emit()
 end
-function Player.setRepeatOne(v) __TH.Player.repeatOne = v; if v then __TH.Player.repeatPlaylist = false end __TH.emit() end
-function Player.setRepeatPlaylist(v) __TH.Player.repeatPlaylist = v; if v then __TH.Player.repeatOne = false end __TH.emit() end
-function Player.seek(ratio) if __TH.sound.TimeLength > 0 then __TH.sound.TimePosition = math.clamp(ratio, 0, 1) * __TH.sound.TimeLength end end
+function __TH.Player.setRepeatOne(v) __TH.Player.repeatOne = v; if v then __TH.Player.repeatPlaylist = false end __TH.emit() end
+function __TH.Player.setRepeatPlaylist(v) __TH.Player.repeatPlaylist = v; if v then __TH.Player.repeatOne = false end __TH.emit() end
+function __TH.Player.seek(ratio) if __TH.sound.TimeLength > 0 then __TH.sound.TimePosition = math.clamp(ratio, 0, 1) * __TH.sound.TimeLength end end
 __TH.track(__TH.sound.Ended:Connect(function() if __TH.Player.state == "playing" then __TH.Player.advance(1, true) end end))
 
 --========================== 11. SHOOTING STARS ==========================
 __TH.Stars = {}
-function Stars.stop()
+function __TH.Stars.stop()
 	if __TH.Stars.conn then __TH.Stars.conn:Disconnect(); __TH.Stars.conn = nil end
 	if __TH.Stars.layer then for _, c in ipairs(__TH.Stars.layer:GetChildren()) do c:Destroy() end end
 end
-function Stars.start(layer)
+function __TH.Stars.start(layer)
 	__TH.Stars.stop()
 	__TH.Stars.layer = layer
 	local list, acc, nextSpawn = {}, 0, 0
@@ -1004,7 +1004,7 @@ local function socialRow(page, o)
 	return b
 end
 
-function Hub:AddTab(name, iconName)
+function __TH.Hub:AddTab(name, iconName)
 	local page = __TH.new("ScrollingFrame", { BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = __TH.C.gold,
 		Position = UDim2.fromOffset(12, 46), Size = UDim2.new(1, -20, 1, -54), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		CanvasSize = UDim2.new(), Visible = false }, main)
@@ -1726,7 +1726,7 @@ end
 
 -- open / close / toggle + progress loop
 local musicOpen = false
-function MusicUI.Open()
+function __TH.MusicUI.Open()
 	if musicOpen then return end
 	musicOpen = true
 	mwin.Visible = true
@@ -1736,14 +1736,14 @@ function MusicUI.Open()
 	__TH.Stars.start(starLayer)
 	syncPlayerUI()
 end
-function MusicUI.Close()
+function __TH.MusicUI.Close()
 	if not musicOpen then return end
 	musicOpen = false
 	__TH.Stars.stop()
 	local t = __TH.tw(musicScale, 0.16, { Scale = 0.94 }, Enum.EasingStyle.Quint)
 	t.Completed:Once(function() if not musicOpen then mwin.Visible = false; musicScale.Scale = 1 end end)
 end
-function MusicUI.Toggle() if musicOpen then __TH.MusicUI.Close() else __TH.MusicUI.Open() end end
+function __TH.MusicUI.Toggle() if musicOpen then __TH.MusicUI.Close() else __TH.MusicUI.Open() end end
 
 local pAcc, fAcc, fCount = 0, 0, 0
 __TH.track(__TH.RunService.Heartbeat:Connect(function(dt)
@@ -1796,13 +1796,13 @@ __TH.Hub.Notify = function(_, t, b) __TH.notify(t, b) end
 
 local mainTab = __TH.Hub:AddTab("Main", "sparkles")
 local socialTab = __TH.Hub:AddTab("Social", "link-2")
-function Hub:AddButton(o) return mainTab:AddButton(o) end
-function Hub:AddSocialButton(o)
+function __TH.Hub:AddButton(o) return mainTab:AddButton(o) end
+function __TH.Hub:AddSocialButton(o)
 	assert(type(o) == "table" and type(o.Name) == "string", "AddSocialButton needs { Name = ... }")
 	o.Icon = o.Icon or "link-2"
 	return socialTab:AddSocialButton(o)
 end
-function Hub:AddSocialPresets(links)
+function __TH.Hub:AddSocialPresets(links)
 	local presets = {
 		{ Name = "Discord", Icon = "message-circle", IconColor = Color3.fromRGB(114, 137, 255) },
 		{ Name = "YouTube", Icon = "youtube", IconColor = Color3.fromRGB(255, 93, 105) },
@@ -1818,7 +1818,7 @@ function Hub:AddSocialPresets(links)
 		__TH.Hub:AddSocialButton(p)
 	end
 end
-function Hub:Destroy()
+function __TH.Hub:Destroy()
 	__TH.Player.token = __TH.Player.token + 1
 	pcall(function() __TH.sound:Stop() end)
 	__TH.Stars.stop(); __TH.flushData()
