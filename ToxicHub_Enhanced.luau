@@ -407,8 +407,7 @@ function __TH.resolveAudio(song)
 end
 
 --========================== 7. SUPABASE REST CLIENT ==========================
-__TH.SB = {}
-local function __TH.SB.enabled()
+function __TH.SBEnabled()
 	return __TH.CAP.request and __TH.CONFIG.SUPABASE_URL:match("^https://") ~= nil and __TH.CONFIG.SUPABASE_ANON_KEY ~= ""
 end
 function __TH.supabaseBase()
@@ -416,8 +415,8 @@ function __TH.supabaseBase()
 	u = u:gsub("/rest/v1$", "")
 	return u
 end
-function __TH.SB.call(method, path, body, prefer)
-	if not __TH.SB.enabled() then return false, "Supabase not configured" end
+function __TH.SBCall(method, path, body, prefer)
+	if not __TH.SBEnabled() then return false, "Supabase not configured" end
 	local headers = {
 		["apikey"] = __TH.CONFIG.SUPABASE_ANON_KEY, ["Content-Type"] = "application/json",
 		["Prefer"] = prefer or "return=representation", ["x-user-id"] = __TH.USER_ID, -- read by the RLS helper in the SQL file
@@ -449,51 +448,51 @@ function __TH.cleanTerm(t) return __TH.urlEncode((tostring(t):gsub("[%*%(%),\"\\
 
 __TH.Global = {}
 __TH.ME = __TH.urlEncode(__TH.USER_ID)
-function __TH.Global.publicPlaylists() return __TH.SB.call("GET", "playlists?is_public=eq.true&order=created_at.desc&limit=40") end
+function __TH.Global.publicPlaylists() return __TH.SBCall("GET", "playlists?is_public=eq.true&order=created_at.desc&limit=40") end
 function __TH.Global.search(term)
 	local t = __TH.cleanTerm(term)
 	if t == "" then return __TH.Global.publicPlaylists() end
-	return __TH.SB.call("GET", string.format("playlists?is_public=eq.true&or=(name.ilike.*%s*,creator_name.ilike.*%s*)&order=created_at.desc&limit=40", t, t))
+	return __TH.SBCall("GET", string.format("playlists?is_public=eq.true&or=(name.ilike.*%s*,creator_name.ilike.*%s*)&order=created_at.desc&limit=40", t, t))
 end
 function __TH.Global.songs(playlistId)
 	if not __TH.isUuid(playlistId) then return false, "bad id" end
-	return __TH.SB.call("GET", "songs?playlist_id=eq." .. playlistId .. "&is_public=eq.true&order=position.asc,created_at.asc")
+	return __TH.SBCall("GET", "songs?playlist_id=eq." .. playlistId .. "&is_public=eq.true&order=position.asc,created_at.asc")
 end
-function __TH.Global.autoplayPool() return __TH.SB.call("GET", "songs?is_public=eq.true&order=created_at.desc&limit=50") end
+function __TH.Global.autoplayPool() return __TH.SBCall("GET", "songs?is_public=eq.true&order=created_at.desc&limit=50") end
 function __TH.Global.pushPlaylist(pl, songs)
-	local ok, err = __TH.SB.call("POST", "playlists?on_conflict=id", { __TH.remotePlaylist(pl) }, "resolution=merge-duplicates,return=minimal")
+	local ok, err = __TH.SBCall("POST", "playlists?on_conflict=id", { __TH.remotePlaylist(pl) }, "resolution=merge-duplicates,return=minimal")
 	if not ok then return false, err end
 	if #songs > 0 then
 		local rows = {}
 		for i, s in ipairs(songs) do rows[i] = __TH.remoteSong(s) end
-		return __TH.SB.call("POST", "songs?on_conflict=id", rows, "resolution=merge-duplicates,return=minimal")
+		return __TH.SBCall("POST", "songs?on_conflict=id", rows, "resolution=merge-duplicates,return=minimal")
 	end
 	return true
 end
 function __TH.Global.pushSong(s)
-	return __TH.SB.call("POST", "songs?on_conflict=id", { __TH.remoteSong(s) }, "resolution=merge-duplicates,return=minimal")
+	return __TH.SBCall("POST", "songs?on_conflict=id", { __TH.remoteSong(s) }, "resolution=merge-duplicates,return=minimal")
 end
 function __TH.Global.unpublish(plId)
 	if not __TH.isUuid(plId) then return false, "bad id" end
-	local ok, err = __TH.SB.call("PATCH", string.format("playlists?id=eq.%s&owner_id=eq.%s", plId, __TH.ME), { is_public = false }, "return=minimal")
+	local ok, err = __TH.SBCall("PATCH", string.format("playlists?id=eq.%s&owner_id=eq.%s", plId, __TH.ME), { is_public = false }, "return=minimal")
 	if not ok then return false, err end
-	return __TH.SB.call("PATCH", string.format("songs?playlist_id=eq.%s&owner_id=eq.%s", plId, __TH.ME), { is_public = false }, "return=minimal")
+	return __TH.SBCall("PATCH", string.format("songs?playlist_id=eq.%s&owner_id=eq.%s", plId, __TH.ME), { is_public = false }, "return=minimal")
 end
 function __TH.Global.deleteSong(id)
 	if not __TH.isUuid(id) then return false end
-	return __TH.SB.call("DELETE", string.format("songs?id=eq.%s&owner_id=eq.%s", id, __TH.ME), nil, "return=minimal")
+	return __TH.SBCall("DELETE", string.format("songs?id=eq.%s&owner_id=eq.%s", id, __TH.ME), nil, "return=minimal")
 end
 function __TH.Global.deletePlaylist(id)
 	if not __TH.isUuid(id) then return false end
-	return __TH.SB.call("DELETE", string.format("playlists?id=eq.%s&owner_id=eq.%s", id, __TH.ME), nil, "return=minimal")
+	return __TH.SBCall("DELETE", string.format("playlists?id=eq.%s&owner_id=eq.%s", id, __TH.ME), nil, "return=minimal")
 end
-function __TH.Global.likes() return __TH.SB.call("GET", string.format("playlist_likes?user_id=eq.%s&select=playlist_id,playlists(*)&order=created_at.desc", __TH.ME)) end
+function __TH.Global.likes() return __TH.SBCall("GET", string.format("playlist_likes?user_id=eq.%s&select=playlist_id,playlists(*)&order=created_at.desc", __TH.ME)) end
 function __TH.Global.like(plId)
-	return __TH.SB.call("POST", "playlist_likes?on_conflict=user_id,playlist_id", { user_id = __TH.USER_ID, playlist_id = plId }, "resolution=ignore-duplicates,return=minimal")
+	return __TH.SBCall("POST", "playlist_likes?on_conflict=user_id,playlist_id", { user_id = __TH.USER_ID, playlist_id = plId }, "resolution=ignore-duplicates,return=minimal")
 end
 function __TH.Global.unlike(plId)
 	if not __TH.isUuid(plId) then return false end
-	return __TH.SB.call("DELETE", string.format("playlist_likes?user_id=eq.%s&playlist_id=eq.%s", __TH.ME, plId), nil, "return=minimal")
+	return __TH.SBCall("DELETE", string.format("playlist_likes?user_id=eq.%s&playlist_id=eq.%s", __TH.ME, plId), nil, "return=minimal")
 end
 
 --========================== 8. LIBRARY (my playlists / songs / likes) ==========================
@@ -571,14 +570,14 @@ function __TH.Lib.setPublic(pl, value)
 	local songs = __TH.Lib.songsOf(pl.id)
 	for _, s in ipairs(songs) do s.is_public = value end
 	__TH.saveData()
-	if not __TH.SB.enabled() then pl.dirty = true; __TH.saveData(); return false, "Supabase not configured - saved locally" end
+	if not __TH.SBEnabled() then pl.dirty = true; __TH.saveData(); return false, "Supabase not configured - saved locally" end
 	local ok, err
 	if value then ok, err = __TH.Global.pushPlaylist(pl, songs) else ok, err = __TH.Global.unpublish(pl.id) end
 	pl.dirty = not ok; __TH.saveData()
 	return ok, err
 end
 function __TH.Lib.syncDirty()
-	if not __TH.SB.enabled() then return end
+	if not __TH.SBEnabled() then return end
 	for _, p in ipairs(__TH.Lib.myPlaylists()) do
 		if p.dirty then
 			local ok
@@ -592,7 +591,7 @@ function __TH.Lib.deleteSong(id)
 	for i, s in ipairs(__TH.data.songs) do
 		if s.id == id and s.owner_id == __TH.USER_ID then
 			table.remove(__TH.data.songs, i); __TH.saveData()
-			if s.is_public and __TH.SB.enabled() then task.spawn(__TH.Global.deleteSong, id) end
+			if s.is_public and __TH.SBEnabled() then task.spawn(__TH.Global.deleteSong, id) end
 			return true
 		end
 	end
@@ -604,7 +603,7 @@ function __TH.Lib.deletePlaylist(id)
 	for i = #__TH.data.songs, 1, -1 do if __TH.data.songs[i].playlist_id == id then table.remove(__TH.data.songs, i) end end
 	for i, p in ipairs(__TH.data.playlists) do if p.id == id then table.remove(__TH.data.playlists, i) break end end
 	__TH.saveData()
-	if __TH.SB.enabled() then task.spawn(__TH.Global.deletePlaylist, id) end
+	if __TH.SBEnabled() then task.spawn(__TH.Global.deletePlaylist, id) end
 	return true
 end
 function __TH.Lib.isLiked(id) return __TH.data.likes[id] ~= nil end
@@ -612,10 +611,10 @@ function __TH.Lib.toggleLike(pl) -- yields on network; call inside task.spawn
 	if pl.owner_id == __TH.USER_ID then return false end
 	if __TH.data.likes[pl.id] then
 		__TH.data.likes[pl.id] = nil; __TH.saveData()
-		if __TH.SB.enabled() then __TH.Global.unlike(pl.id) end
+		if __TH.SBEnabled() then __TH.Global.unlike(pl.id) end
 	else
 		__TH.data.likes[pl.id] = __TH.remotePlaylist(pl); __TH.saveData()
-		if __TH.SB.enabled() then local ok, e = __TH.Global.like(pl.id); if not ok then __TH.warnf("like sync:", e) end end
+		if __TH.SBEnabled() then local ok, e = __TH.Global.like(pl.id); if not ok then __TH.warnf("like sync:", e) end end
 	end
 	return true
 end
@@ -718,7 +717,7 @@ __TH.Player = { queue = {}, order = {}, pos = 0, current = nil, ctx = nil, shuff
 function __TH.emit() for _, f in ipairs(__TH.Player.listeners) do pcall(f) end end
 
 function __TH.Player.refreshExternal()
-	if not __TH.SB.enabled() or os.clock() - __TH.Player.externalAt < 300 then return end
+	if not __TH.SBEnabled() or os.clock() - __TH.Player.externalAt < 300 then return end
 	__TH.Player.externalAt = os.clock()
 	task.spawn(function()
 		local ok, rows = __TH.Global.autoplayPool()
@@ -1451,7 +1450,7 @@ local function loadGlobal()
 	local tok = searchToken
 	if storageMode then
 		renderPlaylists(__TH.Lib.likedList(), "Storage - liked playlists (cached)")
-		if __TH.SB.enabled() then
+		if __TH.SBEnabled() then
 			task.spawn(function()
 				local ok, rows = __TH.Global.likes()
 				if tok ~= searchToken or not ok or type(rows) ~= "table" then return end
@@ -1461,7 +1460,7 @@ local function loadGlobal()
 		end
 		return
 	end
-	if not __TH.SB.enabled() then
+	if not __TH.SBEnabled() then
 		renderPlaylists({}, __TH.CAP.request and "Supabase not configured (set SUPABASE_URL / SUPABASE_ANON_KEY)" or "Executor has no request()")
 		return
 	end
@@ -1841,7 +1840,7 @@ task.spawn(__TH.Lib.syncDirty)
 if not __TH.CAP.request then __TH.notify("Executor", "request/http_request missing: Supabase + URL songs disabled", 6) end
 if not __TH.CAP.write then __TH.notify("Executor", "writefile family missing: no local cache", 6) end
 if __TH.CAP.write and not __TH.CAP.delete then __TH.notify("Executor", "listfiles/delfile missing: cached images are NOT auto-deleted", 6) end
-if not __TH.SB.enabled() then __TH.notify("Supabase", "not configured - running local-only", 5) end
+if not __TH.SBEnabled() then __TH.notify("Supabase", "not configured - running local-only", 5) end
 
 --========================== 16. USAGE EXAMPLES ==========================
 -- Spotify Connect (requires the Supabase Edge Function bundle + Spotify app credentials):
