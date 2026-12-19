@@ -1041,6 +1041,7 @@ local collapsed, hubVisible = false, true
 local chevIcon, pill, grip
 local function setCollapsed(v)
 	collapsed = v
+	if v and __TH.MusicUI and type(__TH.MusicUI.Close) == "function" then __TH.MusicUI.Close() end
 	local full = __TH.win.AbsoluteSize.Y
 	if v then __TH.win:SetAttribute("fullH", full) end
 	body.Visible = not v
@@ -1049,22 +1050,25 @@ local function setCollapsed(v)
 	if v then __TH.tw(__TH.win, 0.22, { Size = UDim2.fromOffset(__TH.win.AbsoluteSize.X, __TH.TITLE_H) }, Enum.EasingStyle.Quint)
 	else __TH.tw(__TH.win, 0.24, { Size = UDim2.fromOffset(__TH.win.AbsoluteSize.X, math.max(__TH.WIN_MIN.Y, __TH.win:GetAttribute("fullH") or 360)) }, Enum.EasingStyle.Quint) end
 	__TH.tw(chevIcon, 0.2, { Rotation = v and 180 or 0 })
+	if __TH.UpdateCompactPlayer then __TH.UpdateCompactPlayer() end
 end
 local function setHubVisible(v)
 	hubVisible = v
 	pill.Visible = not v
+	if not v and __TH.MusicUI and type(__TH.MusicUI.Close) == "function" then __TH.MusicUI.Close() end
 	if v then
-			__TH.win.Visible = true; __TH.winShadow.Visible = true; winScale.Scale = 0.94
+		__TH.win.Visible = true; __TH.winShadow.Visible = true; winScale.Scale = 0.94
 		__TH.tw(winScale, 0.22, { Scale = 1 }, Enum.EasingStyle.Back)
 	else
 		local t = __TH.tw(winScale, 0.16, { Scale = 0.94 }, Enum.EasingStyle.Quint)
 		t.Completed:Once(function() if not hubVisible then __TH.win.Visible = false; __TH.winShadow.Visible = false; winScale.Scale = 1 end end)
 	end
+	if __TH.UpdateCompactPlayer then __TH.UpdateCompactPlayer() end
 end
 local _, ci = __TH.iconBtn(titleBar, "chevron-up", 28, UDim2.new(1, -100, 0, 6), function() setCollapsed(not collapsed) end, { Radius = 8, Scale = 0.55 })
 chevIcon = ci
 __TH.iconBtn(titleBar, "minus", 28, UDim2.new(1, -68, 0, 6), function() setHubVisible(false) end, { Radius = 8, Scale = 0.55 })
-__TH.iconBtn(titleBar, "x", 28, UDim2.new(1, -36, 0, 6), function() __TH.Hub:Destroy() end, { Radius = 8, Scale = 0.55, Color = __TH.C.crimsonDim })
+__TH.iconBtn(titleBar, "x", 28, UDim2.new(1, -36, 0, 6), function() setHubVisible(false) end, { Radius = 8, Scale = 0.55, Color = __TH.C.crimsonDim })
 
 pill = __TH.btn(__TH.root, { Text = __TH.CONFIG.HUB_TITLE .. "  ▾", Size = UDim2.fromOffset(150, 34), Position = UDim2.new(0.5, 0, 0, 10), Anchor = Vector2.new(0.5, 0),
 	Color = __TH.C.panel, Stroke = __TH.C.gold, Radius = 17, Z = 25, Callback = function() setHubVisible(true) end })
@@ -1691,6 +1695,160 @@ local function relayout()
 	bodyM.Size = UDim2.new(1, 0, 1, -HEADER_H - (mini.Visible and MINI_H + 14 or 0))
 end
 local function paintToggle(b, on) b.BackgroundColor3 = on and __TH.C.crimson or __TH.C.row; b.BackgroundTransparency = on and 0 or 0.3 end
+
+-- Compact floating player: stays visible when the music window is closed.
+__TH.CompactPlayer = {}
+__TH.CompactPlayer.manualState = "auto" -- auto = show when Music UI closes; shown/hidden = user override
+__TH.CompactPlayer.card = __TH.new("Frame", {
+	Name = "CompactMusicPlayer", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -18, 1, -18),
+	Size = UDim2.fromOffset(304, 204), BackgroundColor3 = Color3.fromRGB(7, 10, 16),
+	BorderSizePixel = 0, ClipsDescendants = true, Visible = false, ZIndex = 70,
+}, __TH.root)
+__TH.corner(__TH.CompactPlayer.card, 14)
+__TH.stroke(__TH.CompactPlayer.card, __TH.C.gold, 1.2, 0.22)
+-- Keep the user's chosen size when the viewport changes; only clamp if it no longer fits.
+local compactMinSize = Vector2.new(220, 188)
+local compactMaxSize = Vector2.new(560, 460)
+__TH.CompactPlayer.card.Size = UDim2.fromOffset(
+	math.max(compactMinSize.X, math.min(304, __TH.root.AbsoluteSize.X - 24)),
+	204
+)
+local function clampCompactPlayerToViewport()
+	local viewport = __TH.root.AbsoluteSize
+	local maxW = math.max(compactMinSize.X, math.min(compactMaxSize.X, viewport.X - 16))
+	local maxH = math.max(compactMinSize.Y, math.min(compactMaxSize.Y, viewport.Y - 16))
+	local current = __TH.CompactPlayer.card.AbsoluteSize
+	local w = math.clamp(current.X, math.min(compactMinSize.X, maxW), maxW)
+	local h = math.clamp(current.Y, math.min(compactMinSize.Y, maxH), maxH)
+	__TH.CompactPlayer.card.Size = UDim2.fromOffset(w, h)
+	local p = __TH.CompactPlayer.card.Position
+	if __TH.CompactPlayer.card.AnchorPoint == Vector2.zero then
+		local maxX = math.max(0, viewport.X - w)
+		local maxY = math.max(0, viewport.Y - h)
+		__TH.CompactPlayer.card.Position = UDim2.fromOffset(math.clamp(p.X.Offset, 0, maxX), math.clamp(p.Y.Offset, 0, maxY))
+	end
+end
+__TH.track(__TH.root:GetPropertyChangedSignal("AbsoluteSize"):Connect(clampCompactPlayerToViewport))
+__TH.CompactPlayer.artArea = __TH.new("Frame", {
+	BackgroundColor3 = Color3.fromRGB(13, 19, 29), BorderSizePixel = 0,
+	Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 112),
+	Active = true, ClipsDescendants = true, ZIndex = 71,
+}, __TH.CompactPlayer.card)
+__TH.corner(__TH.CompactPlayer.artArea, 13)
+__TH.CompactPlayer.art = __TH.new("ImageLabel", {
+	BackgroundTransparency = 1, Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1),
+	ScaleType = Enum.ScaleType.Crop, Image = "", ZIndex = 71,
+}, __TH.CompactPlayer.artArea)
+__TH.CompactPlayer.tint = __TH.new("Frame", {
+	BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.66,
+	BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 72,
+}, __TH.CompactPlayer.artArea)
+__TH.CompactPlayer.placeholder = __TH.ico(__TH.CompactPlayer.artArea, "music", 34, __TH.CENTER, Color3.fromRGB(225, 242, 255), Vector2.new(0.5, 0.5))
+__TH.CompactPlayer.placeholder.ZIndex = 73
+__TH.CompactPlayer.art:GetPropertyChangedSignal("Image"):Connect(function()
+	__TH.CompactPlayer.placeholder.Visible = __TH.CompactPlayer.art.Image == ""
+end)
+__TH.CompactPlayer.controls = __TH.new("Frame", {
+	BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.36,
+	BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 74,
+}, __TH.CompactPlayer.artArea)
+__TH.CompactPlayer.prevButton, __TH.CompactPlayer.prevIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "skip-back", 38,
+	UDim2.new(0.5, -66, 0.5, 0), function() __TH.Player.advance(-1, false) end,
+	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.55 })
+__TH.CompactPlayer.prevIcon.ZIndex = 76
+__TH.CompactPlayer.playButton, __TH.CompactPlayer.playIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "play", 48,
+	UDim2.new(0.5, 0, 0.5, 0), function() __TH.Player.toggle() end,
+	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(245, 249, 255), Hover = __TH.C.gold, IconColor = Color3.fromRGB(5, 10, 18), Z = 75, Scale = 0.56 })
+__TH.CompactPlayer.playIcon.ZIndex = 76
+__TH.CompactPlayer.nextButton, __TH.CompactPlayer.nextIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "skip-forward", 38,
+	UDim2.new(0.5, 66, 0.5, 0), function() __TH.Player.advance(1, false) end,
+	{ Anchor = Vector2.new(0.5, 0.5), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.55 })
+__TH.CompactPlayer.nextIcon.ZIndex = 76
+__TH.CompactPlayer.openMusicButton, __TH.CompactPlayer.openMusicIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "music-2", 28,
+	UDim2.new(1, -76, 0, 8), function() __TH.MusicUI.Open() end,
+	{ Anchor = Vector2.new(1, 0), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.5 })
+__TH.CompactPlayer.openMusicIcon.ZIndex = 76
+__TH.CompactPlayer.openHubButton, __TH.CompactPlayer.openHubIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "house", 28,
+	UDim2.new(1, -42, 0, 8), function() setHubVisible(true) end,
+	{ Anchor = Vector2.new(1, 0), Color = Color3.fromRGB(14, 20, 30), Hover = __TH.C.rowHover, Z = 75, Scale = 0.5 })
+__TH.CompactPlayer.openHubIcon.ZIndex = 76
+__TH.CompactPlayer.hideButton, __TH.CompactPlayer.hideIcon = __TH.iconBtn(__TH.CompactPlayer.controls, "x", 28,
+	UDim2.new(1, -8, 0, 8), function()
+		__TH.CompactPlayer.manualState = "hidden"
+		if __TH.UpdateCompactPlayer then __TH.UpdateCompactPlayer() end
+	end,
+	{ Anchor = Vector2.new(1, 0), Color = __TH.C.crimsonDim, Hover = __TH.C.red, Z = 75, Scale = 0.5 })
+__TH.CompactPlayer.hideIcon.ZIndex = 76
+__TH.CompactPlayer.title = __TH.label(__TH.CompactPlayer.card, {
+	Text = "", Size = 13, Bold = true, Pos = UDim2.fromOffset(12, 117),
+	Dim = UDim2.new(1, -24, 0, 19), Z = 76,
+})
+__TH.CompactPlayer.artist = __TH.label(__TH.CompactPlayer.card, {
+	Text = "", Size = 11, Color = __TH.C.sub, Pos = UDim2.fromOffset(12, 137),
+	Dim = UDim2.new(1, -24, 0, 16), Z = 76,
+})
+__TH.CompactPlayer.timeCurrent = __TH.label(__TH.CompactPlayer.card, {
+	Text = "0:00", Size = 10, Color = __TH.C.sub, Pos = UDim2.fromOffset(12, 158),
+	Dim = UDim2.fromOffset(48, 13), Z = 76,
+})
+__TH.CompactPlayer.timeTotal = __TH.label(__TH.CompactPlayer.card, {
+	Text = "0:00", Size = 10, Color = __TH.C.sub, Anchor = Vector2.new(1, 0),
+	Pos = UDim2.new(1, -12, 0, 158), Dim = UDim2.fromOffset(48, 13),
+	AlignX = Enum.TextXAlignment.Right, Z = 76,
+})
+__TH.CompactPlayer.progressTrack = __TH.new("Frame", {
+	BackgroundColor3 = Color3.fromRGB(48, 57, 70), BorderSizePixel = 0,
+	Position = UDim2.fromOffset(12, 177), Size = UDim2.new(1, -24, 0, 3), ZIndex = 76,
+}, __TH.CompactPlayer.card)
+__TH.corner(__TH.CompactPlayer.progressTrack, 2)
+__TH.CompactPlayer.progressFill = __TH.new("Frame", {
+	BackgroundColor3 = __TH.C.gold, BorderSizePixel = 0,
+	Size = UDim2.fromScale(0, 1), ZIndex = 77,
+}, __TH.CompactPlayer.progressTrack)
+__TH.corner(__TH.CompactPlayer.progressFill, 2)
+
+-- Resize grip: drag the bottom-right corner to resize the mini player.
+__TH.CompactPlayer.resizeGrip = __TH.new("TextButton", {
+	Name = "ResizeGrip", Text = "", AutoButtonColor = false,
+	BackgroundColor3 = Color3.fromRGB(18, 27, 40), BackgroundTransparency = 0.12,
+	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -3, 1, -3),
+	Size = UDim2.fromOffset(22, 22), ZIndex = 80,
+}, __TH.CompactPlayer.card)
+__TH.corner(__TH.CompactPlayer.resizeGrip, 7)
+__TH.stroke(__TH.CompactPlayer.resizeGrip, __TH.C.gold, 1, 0.45)
+local resizeMark = __TH.ico(__TH.CompactPlayer.resizeGrip, "chevron-down", 13, __TH.CENTER, __TH.C.gold, Vector2.new(0.5, 0.5))
+resizeMark.Rotation = -45
+resizeMark.ZIndex = 81
+__TH.makeResizable(__TH.CompactPlayer.resizeGrip, __TH.CompactPlayer.card, compactMinSize, compactMaxSize)
+
+-- Reflow the artwork and track details as the card changes size.
+local function layoutCompactPlayer()
+	local size = __TH.CompactPlayer.card.AbsoluteSize
+	local artHeight = math.clamp(math.floor(size.Y * 0.54), 96, math.max(96, size.Y - 82))
+	__TH.CompactPlayer.artArea.Size = UDim2.new(1, 0, 0, artHeight)
+	if __TH.CompactPlayer.title then __TH.CompactPlayer.title.Position = UDim2.fromOffset(12, artHeight + 5) end
+	if __TH.CompactPlayer.artist then __TH.CompactPlayer.artist.Position = UDim2.fromOffset(12, artHeight + 24) end
+	if __TH.CompactPlayer.timeCurrent then __TH.CompactPlayer.timeCurrent.Position = UDim2.fromOffset(12, artHeight + 45) end
+	if __TH.CompactPlayer.timeTotal then __TH.CompactPlayer.timeTotal.Position = UDim2.new(1, -12, 0, artHeight + 45) end
+	if __TH.CompactPlayer.progressTrack then __TH.CompactPlayer.progressTrack.Position = UDim2.fromOffset(12, artHeight + 64) end
+	if __TH.CompactPlayer.resizeGrip then __TH.CompactPlayer.resizeGrip.Position = UDim2.new(1, -3, 1, -3) end
+end
+__TH.CompactPlayer.card:GetPropertyChangedSignal("AbsoluteSize"):Connect(layoutCompactPlayer)
+
+function __TH.setCompactHover(visible)
+	__TH.CompactPlayer.controls.Visible = visible
+	__TH.tw(__TH.CompactPlayer.tint, 0.12, { BackgroundTransparency = visible and 0.38 or 0.66 })
+end
+__TH.CompactPlayer.artArea.MouseEnter:Connect(function() __TH.setCompactHover(true) end)
+__TH.CompactPlayer.artArea.MouseLeave:Connect(function()
+	if not __TH.UIS.TouchEnabled then __TH.setCompactHover(false) end
+end)
+__TH.CompactPlayer.artArea.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Touch then
+		__TH.setCompactHover(not __TH.CompactPlayer.controls.Visible)
+	end
+end)
+
 local function syncPlayerUI()
 	local s = __TH.Player.current
 	mini.Visible = s ~= nil
@@ -1700,13 +1858,33 @@ local function syncPlayerUI()
 		miniTitle.Text, miniSub.Text = s.title, s.creator_name or ""
 		fullTitle.Text, fullSub.Text = s.title, s.creator_name or ""
 		__TH.setImage(miniCover, s.cover); __TH.setImage(fullCover, s.cover); __TH.setImage(fullBg, s.cover)
+		if __TH.CompactPlayer.lastSongId ~= s.id then
+			__TH.CompactPlayer.lastSongId = s.id
+			__TH.setImage(__TH.CompactPlayer.art, s.cover)
+			__TH.CompactPlayer.title.Text = tostring(s.title or "Unknown track")
+			__TH.CompactPlayer.artist.Text = tostring(s.creator_name or "")
+			__TH.setCompactHover(false)
+		end
+	else
+		__TH.CompactPlayer.lastSongId = nil
+		__TH.CompactPlayer.title.Text = ""
+		__TH.CompactPlayer.artist.Text = ""
+		__TH.CompactPlayer.art.Image = ""
 	end
+	local manualState = __TH.CompactPlayer.manualState or "auto"
+	local showCompact = s ~= nil and (manualState == "shown" or (manualState == "auto" and not mwin.Visible))
+	__TH.CompactPlayer.card.Visible = showCompact
+	if pill then pill.Visible = not hubVisible and s == nil end
+	if __TH.floatBtn then __TH.floatBtn.Visible = not showCompact end
 	local img = __TH.Icons[__TH.Player.state == "playing" and "pause" or "play"]
 	for _, i in ipairs(playIcons) do i.Image = img end
+	__TH.CompactPlayer.playIcon.Image = img
 	for _, b in ipairs(shuffleBtns) do if b.Parent then paintToggle(b, __TH.Player.shuffle) end end
 	for _, b in ipairs(repOneBtns) do if b.Parent then paintToggle(b, __TH.Player.repeatOne) end end
 	for _, b in ipairs(repAllBtns) do if b.Parent then paintToggle(b, __TH.Player.repeatPlaylist) end end
 end
+__TH.UpdateCompactPlayer = syncPlayerUI
+layoutCompactPlayer()
 __TH.Player.listeners[#__TH.Player.listeners + 1] = syncPlayerUI
 
 -- view switching
@@ -1738,8 +1916,14 @@ function __TH.MusicUI.Close()
 	if not musicOpen then return end
 	musicOpen = false
 	__TH.Stars.stop()
+	if fullOpen then setFull(false) end
 	local t = __TH.tw(musicScale, 0.16, { Scale = 0.94 }, Enum.EasingStyle.Quint)
-	t.Completed:Once(function() if not musicOpen then mwin.Visible = false; musicScale.Scale = 1 end end)
+	t.Completed:Once(function()
+		if not musicOpen then
+			mwin.Visible = false; musicScale.Scale = 1
+			syncPlayerUI()
+		end
+	end)
 end
 function __TH.MusicUI.Toggle() if musicOpen then __TH.MusicUI.Close() else __TH.MusicUI.Open() end end
 
@@ -1758,12 +1942,15 @@ __TH.track(__TH.RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 	end
-	if pAcc >= 0.15 and musicOpen and __TH.Player.current then
+	if pAcc >= 0.15 and __TH.Player.current then
 		pAcc = 0
 		local len, pos = __TH.sound.TimeLength, __TH.sound.TimePosition
 		local r = len > 0 and math.clamp(pos / len, 0, 1) or 0
 		miniFill.Size = UDim2.fromScale(r, 1)
-		if fullOpen then
+		__TH.CompactPlayer.progressFill.Size = UDim2.fromScale(r, 1)
+		__TH.CompactPlayer.timeCurrent.Text = __TH.formatTime(pos)
+		__TH.CompactPlayer.timeTotal.Text = __TH.formatTime(len)
+		if fullOpen and musicOpen then
 			tCur.Text, tEnd.Text = __TH.formatTime(pos), __TH.formatTime(len)
 			if not scrubbing then fullFill.Size = UDim2.fromScale(r, 1); fullKnob.Position = UDim2.fromScale(r, 0.5) end
 		end
@@ -1775,9 +1962,22 @@ local floatBtn = __TH.new("ImageButton", { AutoButtonColor = false, BackgroundCo
 	Position = UDim2.new(1, -18, 1, -14), Size = UDim2.fromOffset(52, 52), ZIndex = 22, Image = "" }, __TH.root)
 __TH.corner(floatBtn, 26); __TH.stroke(floatBtn, __TH.C.gold, 2, 0.2)
 __TH.ico(floatBtn, "headphones", 26, __TH.CENTER, __TH.C.text, Vector2.new(0.5, 0.5)).ZIndex = 23
-floatBtn.Activated:Connect(function() __TH.MusicUI.Toggle() end)
+floatBtn.Activated:Connect(function()
+	if __TH.Player.current then
+		if __TH.CompactPlayer.card.Visible then
+			__TH.CompactPlayer.manualState = "hidden"
+		else
+			__TH.CompactPlayer.manualState = "shown"
+		end
+		if __TH.UpdateCompactPlayer then __TH.UpdateCompactPlayer() end
+	else
+		__TH.MusicUI.Toggle()
+	end
+end)
+__TH.floatBtn = floatBtn
 local bob = __TH.track(__TH.TweenService:Create(floatBtn, TweenInfo.new(1.3, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true), { Position = UDim2.new(1, -18, 1, -34) }))
 bob:Play()
+syncPlayerUI()
 
 --========================== 15. PUBLIC API ==========================
 local MusicAPI = {}
@@ -1825,6 +2025,12 @@ function __TH.Hub:Destroy()
 end
 
 mainTab:AddButton({ Name = "Music Toggle", Description = "Open / close the music player", Icon = "music", Callback = function() __TH.MusicUI.Toggle() end })
+mainTab:AddButton({ Name = "Mini Player Toggle", Description = "Show or hide the floating mini player", Icon = "headphones", Callback = function()
+	if not __TH.Player.current then __TH.notify("Mini Player", "Play a song first."); return end
+	if __TH.CompactPlayer.card.Visible then __TH.CompactPlayer.manualState = "hidden"
+	else __TH.CompactPlayer.manualState = "shown" end
+	if __TH.UpdateCompactPlayer then __TH.UpdateCompactPlayer() end
+end })
 mainTab:AddButton({ Name = "Reset window", Description = "Back to default size and position", Icon = "settings", Callback = function()
 	__TH.win.AnchorPoint = Vector2.new(0.5, 0.5); __TH.win.Position = UDim2.fromScale(0.5, 0.5)
 	__TH.win.Size = __TH.isMobile and UDim2.fromScale(0.94, 0.86) or UDim2.fromScale(0.58, 0.68)
