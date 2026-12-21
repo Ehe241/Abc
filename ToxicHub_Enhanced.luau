@@ -20,6 +20,7 @@ __TH.CONFIG = {
 	SOCIAL_LINKS      = { Discord = "", YouTube = "", TikTok = "" }, -- UNSET, https links
 	HUB_TITLE         = "TOXIC HUB",
 	TOGGLE_KEY        = Enum.KeyCode.RightControl,
+	YT_CONVERTER_KEY   = "", -- optional api key for the mp3 converter servers
 	SPOTIFY_BRIDGE_URL = "https://ysliushmitzoyahakeow.supabase.co/functions/v1/spotify-bridge", -- deployed Supabase Spotify bridge
 }
 
@@ -369,9 +370,263 @@ function __TH.initImageCache()
 	end)
 end
 
+--========================== 6b. YOUTUBE / SPOTIFY MEDIA (one mp3 + one cover per video id) ==========================
+__TH.Media = { inflight = {}, coverFlight = {}, DIR = __TH.CACHE_DIR .. "/yt", MAX_BYTES = 40 * 1024 * 1024 }
+__TH.Media.UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+__TH.Media.HOSTS = { ["youtube.com"] = true, ["www.youtube.com"] = true, ["m.youtube.com"] = true, ["music.youtube.com"] = true,
+	["youtu.be"] = true, ["youtube-nocookie.com"] = true, ["www.youtube-nocookie.com"] = true }
+
+function __TH.Media.videoId(raw)
+	raw = tostring(raw or ""):match("^%s*(.-)%s*$")
+	if raw == "" or raw:find("%s") then return nil end
+	local host, rest = raw:gsub("^[Hh][Tt][Tt][Pp][Ss]?://", ""):match("^([^/%?#]+)(.*)$")
+	if not host then return nil end
+	host = host:lower()
+	if not __TH.Media.HOSTS[host] then return nil end
+	local id
+	if host == "youtu.be" then
+		id = rest:match("^/([%w_%-]+)")
+	else
+		id = rest:match("^/watch/?%?v=([%w_%-]+)") or rest:match("^/watch/?%?[^#]-&v=([%w_%-]+)")
+			or rest:match("^/shorts/([%w_%-]+)") or rest:match("^/embed/([%w_%-]+)") or rest:match("^/live/([%w_%-]+)")
+	end
+	if id and #id == 11 then return id end
+end
+function __TH.Media.spotifyId(raw)
+	raw = tostring(raw or ""):match("^%s*(.-)%s*$")
+	local id = raw:match("^spotify:track:(%w+)$")
+	if not id then
+		local path = raw:match("^https?://open%.spotify%.com/(.*)$") or raw:match("^open%.spotify%.com/(.*)$")
+		if path then
+			path = path:gsub("^intl%-[%a%-]+/", "")
+			id = path:match("^track/(%w+)")
+		end
+	end
+	if id and #id == 22 then return id end
+end
+function __TH.Media.watchUrl(id) return "https://www.youtube.com/watch?v=" .. id end
+function __TH.Media.truncate(text, maxBytes)
+	if #text <= maxBytes then return text end
+	local cut = maxBytes
+	-- never split a UTF-8 sequence (Thai is 3 bytes per character)
+	while cut > 0 and string.byte(text, cut + 1) >= 128 and string.byte(text, cut + 1) < 192 do cut = cut - 1 end
+	return (text:sub(1, cut):match("^(.-)%s*$"))
+end
+function __TH.Media.sniffAudio(b)
+	if type(b) ~= "string" or #b < 4096 then return nil end
+	if b:sub(1, 4) == "OggS" then return "ogg" end
+	if b:sub(1, 3) == "ID3" then return "mp3" end
+	local b1, b2 = string.byte(b, 1, 2)
+	if b1 == 255 and (b2 == 251 or b2 == 250 or b2 == 243 or b2 == 242 or b2 == 227 or b2 == 226) then return "mp3" end
+end
+
+function __TH.Media.request(url, method, body, headers)
+	local h = { ["User-Agent"] = __TH.Media.UA, ["Accept"] = "*/*" }
+	for k, v in pairs(headers or {}) do h[k] = v end
+	local ok, res = pcall(__TH.httpRequest, { Url = url, Method = method or "GET", Headers = h, Body = body })
+	if not ok or type(res) ~= "table" then return nil end
+	local good = res.Success
+	if good == nil then good = (res.StatusCode or 0) >= 200 and (res.StatusCode or 0) < 300 end
+	if good and type(res.Body) == "string" then return res.Body end
+end
+function __TH.Media.decode(body)
+	if not body then return nil end
+	local ok, value = pcall(function() return __TH.HttpService:JSONDecode(body) end)
+	if ok and type(value) == "table" then return value end
+end
+function __TH.Media.json(url, referer)
+	return __TH.Media.decode(__TH.Media.request(url, "GET", nil, referer and { Referer = referer } or nil))
+end
+
+function __TH.Media.title(id)
+	local meta = __TH.Media.json("https://www.youtube.com/oembed?format=json&url=" .. __TH.urlEncode(__TH.Media.watchUrl(id)))
+	if meta and type(meta.title) == "string" then return meta.title end
+end
+
+function __TH.Media.findRenderer(node, depth)
+	if type(node) ~= "table" or depth > 40 then return nil end
+	local v = node.videoRenderer
+	if type(v) == "table" and type(v.videoId) == "string" and #v.videoId == 11 then return v end
+	if node[1] ~= nil then -- arrays in order, so the top search hit wins
+		for _, child in ipairs(node) do
+			local hit = __TH.Media.findRenderer(child, depth + 1)
+			if hit then return hit end
+		end
+	else
+		for _, child in pairs(node) do
+			local hit = __TH.Media.findRenderer(child, depth + 1)
+			if hit then return hit end
+		end
+	end
+end
+function __TH.Media.search(query)
+	local payload = __TH.HttpService:JSONEncode({ query = query,
+		context = { client = { clientName = "WEB", clientVersion = "2.20260101.00.00", hl = "en", gl = "US" } } })
+	local data = __TH.Media.decode(__TH.Media.request("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", "POST", payload,
+		{ ["Content-Type"] = "application/json", Origin = "https://www.youtube.com", Referer = "https://www.youtube.com/" }))
+	local hit = data and __TH.Media.findRenderer(data, 0)
+	if hit then return hit.videoId end
+end
+
+-- Spotify audio is not downloadable: the track is matched to the top YouTube result
+function __TH.Media.fromSpotify(trackId)
+	local trackUrl = "https://open.spotify.com/track/" .. trackId
+	local meta = __TH.Media.json("https://open.spotify.com/oembed?url=" .. __TH.urlEncode(trackUrl))
+	if not meta or type(meta.title) ~= "string" then return nil, "could not read the Spotify track" end
+	local page = __TH.Media.request("https://open.spotify.com/embed/track/" .. trackId)
+	local artist = page and (page:match('"artists"%s*:%s*%[%s*{[^}]-"name"%s*:%s*"([^"]+)"') or page:match('"subtitle"%s*:%s*"([^"]+)"'))
+	local query = (artist and (artist .. " - ") or "") .. meta.title .. " official audio"
+	local id = __TH.Media.search(query)
+	if not id then return nil, "no YouTube match for this Spotify track" end
+	return { videoId = id, title = meta.title, cover = type(meta.thumbnail_url) == "string" and meta.thumbnail_url or nil }
+end
+
+function __TH.Media.audioPath(id)
+	for _, ext in ipairs({ "mp3", "ogg" }) do
+		local path = __TH.Media.DIR .. "/" .. id .. "." .. ext
+		if isfile(path) then return path end
+	end
+end
+
+function __TH.Media.convert(id, progress)
+	local watch = __TH.urlEncode(__TH.Media.watchUrl(id))
+	local key = __TH.CONFIG.YT_CONVERTER_KEY ~= "" and ("&apikey=" .. __TH.urlEncode(__TH.CONFIG.YT_CONVERTER_KEY)) or ""
+	local function grab(url, referer)
+		if type(url) ~= "string" or not url:match("^https?://") then return nil end
+		local body = __TH.Media.request(url, "GET", nil, { Referer = referer })
+		if body and #body <= __TH.Media.MAX_BYTES then
+			local ext = __TH.Media.sniffAudio(body)
+			if ext then return body, ext end
+		end
+	end
+	local servers = {
+		{ name = "savenow.to", init = "https://p.savenow.to/ajax/download.php?format=mp3&audio_quality=128&url=", prog = "https://p.savenow.to/ajax/progress.php?id=", ref = "https://p.savenow.to/" },
+		{ name = "oceansaver.in", init = "https://p.oceansaver.in/ajax/download.php?copyright=0&format=mp3&url=", prog = "https://p.oceansaver.in/ajax/progress.php?id=", ref = "https://loader.to/" },
+		{ name = "loader.to", init = "https://loader.to/ajax/download.php?button=1&start=1&end=1&format=mp3&url=", prog = "https://loader.to/ajax/progress.php?id=", ref = "https://loader.to/" },
+	}
+	for i, sv in ipairs(servers) do
+		progress(string.format("Converting on %s (%d/%d)...", sv.name, i, #servers + 1))
+		local job = __TH.Media.json(sv.init .. watch .. key, sv.ref)
+		if job and job.id then
+			local poll = sv.prog .. __TH.urlEncode(tostring(job.id))
+			if type(job.progress_url) == "string" and job.progress_url:match("^https://") then poll = job.progress_url end
+			for _ = 1, 45 do
+				task.wait(1.4)
+				local st = __TH.Media.json(poll, sv.ref)
+				if st then
+					if type(st.download_url) == "string" and #st.download_url > 10 then
+						progress("Saving mp3...")
+						local body, ext = grab(st.download_url, sv.ref)
+						if body then return body, ext end
+						break
+					elseif tonumber(st.success) == 0 and tostring(st.text or ""):lower():find("error") then
+						break
+					end
+				end
+			end
+		end
+	end
+	progress("Trying fallback server...")
+	local ref = "https://api.vevioz.com/"
+	local job = __TH.Media.decode(__TH.Media.request("https://api.vevioz.com/api/v1/jobs", "POST",
+		__TH.HttpService:JSONEncode({ url = __TH.Media.watchUrl(id), format = "mp3", quality = "128" }), { ["Content-Type"] = "application/json" }))
+	if job then
+		local direct = job.download_url or job.url
+		if direct then return grab(direct, ref) end
+		if job.job_id then
+			local tok = job.token and ("?token=" .. __TH.urlEncode(tostring(job.token))) or ""
+			for _ = 1, 20 do
+				task.wait(1.5)
+				local st = __TH.Media.json("https://api.vevioz.com/api/v1/jobs/" .. __TH.urlEncode(tostring(job.job_id)) .. tok)
+				if st and (st.download_url or st.url) then return grab(st.download_url or st.url, ref) end
+			end
+		end
+	end
+end
+
+-- yields; every caller asking for the same video id shares one download and one file
+function __TH.Media.ensureAudio(id, progress)
+	if not (__TH.CAP.request and __TH.CAP.write and __TH.CAP.asset) then return nil, "executor lacks request / writefile / getcustomasset" end
+	while __TH.Media.inflight[id] do task.wait(0.1) end
+	local path = __TH.Media.audioPath(id)
+	if path then return path end
+	__TH.Media.inflight[id] = true
+	local ok, result, err = pcall(function()
+		__TH.mkdir(__TH.Media.DIR)
+		local body, ext = __TH.Media.convert(id, progress or function() end)
+		if not body then return nil, "every converter server failed for this video" end
+		local target = __TH.Media.DIR .. "/" .. id .. "." .. ext
+		if not pcall(writefile, target, body) then return nil, "writefile failed" end
+		return target
+	end)
+	__TH.Media.inflight[id] = nil
+	if not ok then return nil, tostring(result) end
+	return result, err
+end
+
+-- cover strings stay https so other users can load them from the shared database
+function __TH.Media.coverString(id, spotifyThumb)
+	if spotifyThumb and __TH.Media.isSpotifyImage(spotifyThumb) then return (spotifyThumb:gsub("#.*$", "")) .. "#yt=" .. id end
+	return "https://i.ytimg.com/vi/" .. id .. "/hqdefault.jpg"
+end
+function __TH.Media.isSpotifyImage(url)
+	local host = tostring(url):match("^https://([^/%?#]+)/")
+	return host ~= nil and (host == "i.scdn.co" or host:match("^image%-cdn[%w%-]*%.spotifycdn%.com$") ~= nil)
+end
+function __TH.Media.coverId(url)
+	local id = url:match("^https://i%.ytimg%.com/vi/([%w_%-]+)/[%w]+%.jpg$")
+	if not id and __TH.Media.isSpotifyImage(url) then id = url:match("#yt=([%w_%-]+)$") end
+	if id and #id == 11 then return id end
+end
+function __TH.Media.coverAsset(id, url)
+	if not (__TH.CAP.request and __TH.CAP.write and __TH.CAP.asset) then return nil end
+	while __TH.Media.coverFlight[id] do task.wait(0.05) end
+	local path
+	for _, ext in ipairs({ "jpg", "png" }) do
+		local p = __TH.Media.DIR .. "/" .. id .. "." .. ext
+		if isfile(p) then path = p break end
+	end
+	if not path then
+		__TH.Media.coverFlight[id] = true
+		pcall(function()
+			__TH.mkdir(__TH.Media.DIR)
+			for _, candidate in ipairs({ (url:gsub("#.*$", "")), "https://i.ytimg.com/vi/" .. id .. "/mqdefault.jpg" }) do
+				local body = __TH.Media.request(candidate)
+				local ext = body and #body <= 8 * 1024 * 1024 and __TH.sniffImageExt(body)
+				if ext == "jpg" or ext == "png" then
+					local target = __TH.Media.DIR .. "/" .. id .. "." .. ext
+					writefile(target, body)
+					path = target
+					return
+				end
+			end
+		end)
+		__TH.Media.coverFlight[id] = nil
+	end
+	if path then
+		local ok, asset = pcall(__TH.getAsset, path)
+		if ok and asset then return asset end
+	end
+end
+
+-- delete the shared files once no saved song points at the video any more
+function __TH.Media.release(source)
+	local id = __TH.Media.videoId(source)
+	if not (id and delfile) or __TH.Media.inflight[id] then return end
+	for _, s in ipairs(__TH.data.songs) do
+		if __TH.Media.videoId(s.source) == id then return end
+	end
+	for _, ext in ipairs({ "mp3", "ogg", "jpg", "png" }) do
+		local path = __TH.Media.DIR .. "/" .. id .. "." .. ext
+		if isfile(path) then pcall(delfile, path) end
+	end
+end
+
 function __TH.resolveImage(input)
 	if input == nil or input == "" then return nil end
 	input = tostring(input)
+	local videoId = __TH.Media.coverId(input)
+	if videoId then return __TH.Media.coverAsset(videoId, input) end -- persistent, not swept
 	if __TH.imageMemo[input] then
 		local rec = __TH.imgByUrl[input]
 		if rec then rec.last = os.clock() end -- memo hit counts as "used"
@@ -402,6 +657,14 @@ function __TH.resolveAudio(song)
 		local id = tostring(song.source):match("(%d+)")
 		if not id then return nil, "bad music id" end
 		return "rbxassetid://" .. id
+	end
+	local videoId = __TH.Media.videoId(song.source)
+	if videoId then
+		local path, err = __TH.Media.ensureAudio(videoId)
+		if not path then return nil, err end
+		local ok, asset = pcall(__TH.getAsset, path)
+		if ok and asset then return asset end
+		return nil, "getcustomasset failed"
 	end
 	return __TH.downloadCached(tostring(song.source))
 end
@@ -558,21 +821,77 @@ function __TH.Lib.addExisting(song, plId)
 	__TH.saveData()
 	return true
 end
+function __TH.Lib.titleKey(title)
+	return (tostring(title or ""):gsub("%s+", " "):match("^ ?(.-) ?$"):lower())
+end
+function __TH.Lib.titleTaken(title)
+	local key = __TH.Lib.titleKey(title)
+	for _, s in ipairs(__TH.data.songs) do
+		if s.owner_id == __TH.USER_ID and __TH.Lib.titleKey(s.title) == key then return true end
+	end
+	return false
+end
+function __TH.Lib.coverForVideo(videoId)
+	for _, s in ipairs(__TH.data.songs) do
+		if s.cover and s.cover ~= "" and __TH.Media.videoId(s.source) == videoId and __TH.Media.coverId(s.cover) == videoId then return s.cover end
+	end
+end
+-- yields for YouTube / Spotify links (downloads before saving); call inside a thread
 function __TH.Lib.addSong(args)
 	local pl = args.playlistId and __TH.Lib.findPlaylist(args.playlistId) or __TH.Lib.allSong()
 	if not pl or pl.owner_id ~= __TH.USER_ID then return nil, "unknown playlist" end
+	local progress = args.progress or function() end
 	local title = tostring(args.title or ""):gsub("^%s+", ""):gsub("%s+$", "")
-	if title == "" or #title > 120 then return nil, "title must be 1-120 chars" end
+	if #title > 120 then return nil, "title must be 1-120 chars" end
+	if title ~= "" and __TH.Lib.titleTaken(title) then return nil, "a song named \"" .. title .. "\" already exists" end
 	local cover, cerr = __TH.normalizeCover(args.cover)
 	if not cover then return nil, cerr end
 	local st, src = args.sourceType, tostring(args.source or "")
-	if st == "id" then
+	local videoId = st ~= "id" and __TH.Media.videoId(src) or nil
+	local spotifyId = st ~= "id" and __TH.Media.spotifyId(src) or nil
+
+	if videoId or spotifyId then
+		if not (__TH.CAP.request and __TH.CAP.write and __TH.CAP.asset) then return nil, "executor lacks request/writefile/getcustomasset" end
+		local spotify
+		if spotifyId then
+			progress("Matching Spotify track on YouTube...")
+			local err
+			spotify, err = __TH.Media.fromSpotify(spotifyId)
+			if not spotify then return nil, err end
+			videoId = spotify.videoId
+		end
+		if title == "" then
+			local auto = spotify and spotify.title or __TH.Media.title(videoId)
+			if not auto then return nil, "could not read the video title - type a song title" end
+			title = __TH.Media.truncate(auto, 120)
+			if __TH.Lib.titleTaken(title) then return nil, "a song named \"" .. title .. "\" already exists - type another title" end
+		end
+		st, src = "url", __TH.Media.watchUrl(videoId)
+		local path, err = __TH.Media.ensureAudio(videoId, progress)
+		if not path then return nil, err end
+		if cover == "" then
+			cover = __TH.Lib.coverForVideo(videoId) or __TH.Media.coverString(videoId, spotify and spotify.cover)
+			__TH.Media.coverAsset(videoId, cover) -- fetch now so the image sits next to the audio
+		end
+	elseif st == "id" then
 		src = src:match("^rbxassetid://(%d+)$") or src:match("^(%d+)$")
 		if not src then return nil, "music id must be numeric" end
 	elseif st == "url" then
 		if not __TH.validHttps(src) then return nil, "url must be https" end
 		if not (__TH.CAP.request and __TH.CAP.write and __TH.CAP.asset) then return nil, "executor lacks request/writefile/getcustomasset" end
-	else return nil, "bad source type" end
+	else return nil, "paste a YouTube, YouTube Music or Spotify track link" end
+	if title == "" then return nil, "title must be 1-120 chars" end
+
+	-- the download yielded: re-check everything that could have changed meanwhile
+	local failure
+	if args.isCancelled and args.isCancelled() then failure = "cancelled"
+	elseif __TH.Lib.findPlaylist(pl.id) ~= pl and not pl.system then failure = "playlist was deleted"
+	elseif __TH.Lib.titleTaken(title) then failure = "a song named \"" .. title .. "\" already exists" end
+	if failure then
+		__TH.Media.release(src)
+		return nil, failure
+	end
+
 	local s = { id = __TH.guid(), playlist_id = pl.id, owner_id = __TH.USER_ID, creator_name = __TH.CREATOR, title = title, source_type = st, source = src,
 		cover = cover, is_public = pl.is_public, position = #__TH.Lib.songsOf(pl.id) + 1, ts = os.time() }
 	table.insert(__TH.data.songs, s); __TH.saveData()
@@ -609,6 +928,7 @@ function __TH.Lib.deleteSong(id)
 	for i, s in ipairs(__TH.data.songs) do
 		if s.id == id and s.owner_id == __TH.USER_ID then
 			table.remove(__TH.data.songs, i)
+			__TH.Media.release(s.source)
 			local pl = __TH.Lib.findPlaylist(s.playlist_id)
 			local becameEmpty = pl ~= nil and pl.is_public and #__TH.Lib.songsOf(s.playlist_id) == 0
 			if becameEmpty then
@@ -642,7 +962,11 @@ end
 function __TH.Lib.deletePlaylist(id)
 	local pl = __TH.Lib.findPlaylist(id)
 	if not pl or pl.system or pl.owner_id ~= __TH.USER_ID then return false end
-	for i = #__TH.data.songs, 1, -1 do if __TH.data.songs[i].playlist_id == id then table.remove(__TH.data.songs, i) end end
+	local removed = {}
+	for i = #__TH.data.songs, 1, -1 do
+		if __TH.data.songs[i].playlist_id == id then removed[#removed + 1] = table.remove(__TH.data.songs, i).source end
+	end
+	for _, source in ipairs(removed) do __TH.Media.release(source) end
 	for i, p in ipairs(__TH.data.playlists) do if p.id == id then table.remove(__TH.data.playlists, i) break end end
 	__TH.saveData()
 	if __TH.SBEnabled() then task.spawn(__TH.Global.deletePlaylist, id) end
@@ -1375,31 +1699,39 @@ end
 
 local function uploadDialog()
 	local box, close, field = modal("Upload song")
-	local srcType = "url"
-	local srcBox
-	segmented(box, "External URL", "Roblox Music ID", function(i)
-		srcType = i == 1 and "url" or "id"
-		srcBox.PlaceholderText = i == 1 and "https://.../song.mp3 (mp3/ogg)" or "Music asset id (rbxassetid://123 or 123)"
-	end)
-	srcBox = field("https://.../song.mp3 (mp3/ogg)")
+	local srcBox = field("YouTube / YouTube Music / Spotify track link")
 	local coverTb = field("Cover: https image link, Image ID or Decal ID (optional)")
-	local titleTb = field("Song title")
+	local titleTb = field("Song title (blank = use the track's title)")
 	local plList, plIdx = __TH.Lib.myPlaylists(), 1
 	local plBtn
 	plBtn = __TH.btn(box, { Text = "Playlist: " .. plList[1].name .. "   ›", Size = UDim2.new(1, 0, 0, 32), Z = 22, Callback = function()
 		plIdx = plIdx % #plList + 1
 		plBtn.Text = "Playlist: " .. plList[plIdx].name .. "   ›"
 	end })
-	if not (__TH.CAP.request and __TH.CAP.write and __TH.CAP.asset) then
-		__TH.label(box, { Text = "This executor lacks request/writefile/getcustomasset: External URL songs cannot be saved.", Size = 11, Color = __TH.C.yellow, Wrap = true,
-			Dim = UDim2.new(1, 0, 0, 0), Auto = Enum.AutomaticSize.Y, Z = 22 })
-	end
+	local canSave = __TH.CAP.request and __TH.CAP.write and __TH.CAP.asset
+	local status = __TH.label(box, { Text = canSave and "Spotify links are matched to YouTube audio." or "This executor lacks request/writefile/getcustomasset: links cannot be saved.",
+		Size = 11, Color = canSave and __TH.C.sub or __TH.C.yellow, Wrap = true, Dim = UDim2.new(1, 0, 0, 0), Auto = Enum.AutomaticSize.Y, Z = 22 })
+	local busy, cancelled = false, false
+	local function alive() return not cancelled and box:IsDescendantOf(__TH.gui) end
 	local row = __TH.new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 34), ZIndex = 22 }, box)
-	__TH.btn(row, { Text = "Cancel", Size = UDim2.new(0.5, -4, 1, 0), Z = 22, Callback = close })
+	__TH.btn(row, { Text = "Cancel", Size = UDim2.new(0.5, -4, 1, 0), Z = 22, Callback = function() cancelled = true; close() end })
 	__TH.btn(row, { Text = "Save", Size = UDim2.new(0.5, -4, 1, 0), Position = UDim2.new(0.5, 4, 0, 0), Color = __TH.C.crimson, Hover = __TH.C.crimsonDim, Z = 22, Callback = function()
-		local song, err = __TH.Lib.addSong({ sourceType = srcType, source = srcBox.Text, cover = coverTb.Text, title = titleTb.Text, playlistId = plList[plIdx].id })
-		if not song then __TH.notify("Cannot save", err) return end
-		close(); refreshHome(); __TH.notify("Saved", song.title .. " -> " .. plList[plIdx].name)
+		if busy then return end
+		busy = true
+		local target = plList[plIdx]
+		local args = { sourceType = "link", source = srcBox.Text, cover = coverTb.Text, title = titleTb.Text, playlistId = target.id,
+			isCancelled = function() return not alive() end,
+			progress = function(text) if alive() then status.Text = text end end }
+		task.spawn(function()
+			local ok, song, err = pcall(__TH.Lib.addSong, args)
+			busy = false
+			if not ok then song, err = nil, tostring(song) end
+			if not song then
+				if alive() then status.Text = tostring(err); status.TextColor3 = __TH.C.yellow; __TH.notify("Cannot save", err) end
+				return
+			end
+			close(); refreshHome(); __TH.notify("Saved", song.title .. " -> " .. target.name)
+		end)
 	end })
 end
 local function newPlaylistDialog()
