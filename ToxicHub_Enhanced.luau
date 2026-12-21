@@ -877,9 +877,11 @@ function __TH.Lib.addSong(args)
 		src = src:match("^rbxassetid://(%d+)$") or src:match("^(%d+)$")
 		if not src then return nil, "music id must be numeric" end
 	elseif st == "url" then
-		if not __TH.validHttps(src) then return nil, "url must be https" end
+		if not __TH.validHttps(src) then return nil, "paste an https link or a Roblox Music ID" end
+		local host = src:match("^https://([^/%?#]+)"):lower()
+		if __TH.Media.HOSTS[host] or host == "open.spotify.com" then return nil, "only single YouTube videos and Spotify tracks are supported" end
 		if not (__TH.CAP.request and __TH.CAP.write and __TH.CAP.asset) then return nil, "executor lacks request/writefile/getcustomasset" end
-	else return nil, "paste a YouTube, YouTube Music or Spotify track link" end
+	else return nil, "bad source type" end
 	if title == "" then return nil, "title must be 1-120 chars" end
 
 	-- the download yielded: re-check everything that could have changed meanwhile
@@ -1699,9 +1701,9 @@ end
 
 local function uploadDialog()
 	local box, close, field = modal("Upload song")
-	local srcBox = field("YouTube / YouTube Music / Spotify track link")
+	local srcBox = field("YouTube / Spotify link, mp3/ogg URL, or Roblox Music ID")
 	local coverTb = field("Cover: https image link, Image ID or Decal ID (optional)")
-	local titleTb = field("Song title (blank = use the track's title)")
+	local titleTb = field("Song title (blank only for YouTube / Spotify)")
 	local plList, plIdx = __TH.Lib.myPlaylists(), 1
 	local plBtn
 	plBtn = __TH.btn(box, { Text = "Playlist: " .. plList[1].name .. "   ›", Size = UDim2.new(1, 0, 0, 32), Z = 22, Callback = function()
@@ -1709,7 +1711,7 @@ local function uploadDialog()
 		plBtn.Text = "Playlist: " .. plList[plIdx].name .. "   ›"
 	end })
 	local canSave = __TH.CAP.request and __TH.CAP.write and __TH.CAP.asset
-	local status = __TH.label(box, { Text = canSave and "Spotify links are matched to YouTube audio." or "This executor lacks request/writefile/getcustomasset: links cannot be saved.",
+	local status = __TH.label(box, { Text = canSave and "Spotify links are matched to YouTube audio." or "This executor lacks request/writefile/getcustomasset: only Roblox Music IDs can be saved.",
 		Size = 11, Color = canSave and __TH.C.sub or __TH.C.yellow, Wrap = true, Dim = UDim2.new(1, 0, 0, 0), Auto = Enum.AutomaticSize.Y, Z = 22 })
 	local busy, cancelled = false, false
 	local function alive() return not cancelled and box:IsDescendantOf(__TH.gui) end
@@ -1719,7 +1721,9 @@ local function uploadDialog()
 		if busy then return end
 		busy = true
 		local target = plList[plIdx]
-		local args = { sourceType = "link", source = srcBox.Text, cover = coverTb.Text, title = titleTb.Text, playlistId = target.id,
+		local source = srcBox.Text:match("^%s*(.-)%s*$")
+		local isId = source:match("^%d+$") or source:match("^rbxassetid://%d+$")
+		local args = { sourceType = isId and "id" or "url", source = source, cover = coverTb.Text, title = titleTb.Text, playlistId = target.id,
 			isCancelled = function() return not alive() end,
 			progress = function(text) if alive() then status.Text = text end end }
 		task.spawn(function()
