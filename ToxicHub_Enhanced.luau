@@ -210,7 +210,7 @@ end
 __TH.ROOT_DIR, __TH.CACHE_DIR = __TH.CONFIG.FOLDER, __TH.CONFIG.FOLDER .. "/cache"
 __TH.IMG_DIR, __TH.AUD_DIR = __TH.CACHE_DIR .. "/img", __TH.CACHE_DIR .. "/audio"
 __TH.DATA_FILE = __TH.ROOT_DIR .. "/data.json"
-__TH.data = { version = 1, playlists = {}, songs = {}, likes = {}, assets = {} }
+__TH.data = { version = 1, playlists = {}, songs = {}, likes = {}, assets = {}, settings = {} }
 
 function __TH.mkdir(p)
 	if not __TH.CAP.write then return end
@@ -346,6 +346,20 @@ function __TH.sweepImages()
 			__TH.imgByUrl[url] = nil
 			__TH.imageMemo[url] = nil
 			pcall(delfile, rec.path)
+		end
+	end
+end
+-- every run starts with no downloaded media; the song list (data.json) is kept and files are fetched again on demand
+function __TH.wipeMedia()
+	if not (__TH.CAP.write and __TH.CAP.delete) then return end
+	for _, dir in ipairs({ __TH.CACHE_DIR, __TH.IMG_DIR, __TH.AUD_DIR, __TH.Media.DIR }) do
+		local ok, files = pcall(listfiles, dir)
+		if ok and type(files) == "table" then
+			for _, f in ipairs(files) do
+				local ext = tostring(f):match("%.(%w+)$")
+				ext = ext and ext:lower()
+				if ext and (__TH.AUDIO_EXT[ext] or __TH.IMAGE_EXT[ext]) then pcall(delfile, f) end
+			end
 		end
 	end
 end
@@ -1219,6 +1233,20 @@ function __TH.Player.setShuffle(v)
 end
 function __TH.Player.setRepeatOne(v) __TH.Player.repeatOne = v; if v then __TH.Player.repeatPlaylist = false end __TH.emit() end
 function __TH.Player.setRepeatPlaylist(v) __TH.Player.repeatPlaylist = v; if v then __TH.Player.repeatOne = false end __TH.emit() end
+-- volume is 0-100 in the UI and saved; Sound.Volume is 0-1
+function __TH.Player.getVolume()
+	local v = tonumber(__TH.data.settings.volume)
+	if not v or v ~= v then return 100 end
+	return math.clamp(math.floor(v + 0.5), 0, 100)
+end
+function __TH.Player.setVolume(value)
+	local v = tonumber(value)
+	if not v or v ~= v then return false end
+	__TH.data.settings.volume = math.clamp(math.floor(v + 0.5), 0, 100)
+	__TH.sound.Volume = __TH.data.settings.volume / 100
+	__TH.saveData()
+	return true
+end
 function __TH.Player.seek(ratio) if __TH.sound.TimeLength > 0 then __TH.sound.TimePosition = math.clamp(ratio, 0, 1) * __TH.sound.TimeLength end end
 __TH.track(__TH.sound.Ended:Connect(function() if __TH.Player.state == "playing" then __TH.Player.advance(1, true) end end))
 
@@ -2277,15 +2305,15 @@ end
 __TH.iconBtn(full, "chevron-down", 36, UDim2.fromOffset(12, 10), function() setFull(false) end, { Color = __TH.C.row, Z = 14, Transparency = 0.3 })
 __TH.label(full, { Text = "Now playing", Size = 13, Bold = true, Color = __TH.C.gold, Pos = UDim2.fromOffset(0, 10), Dim = UDim2.new(1, 0, 0, 36), AlignX = Enum.TextXAlignment.Center, Z = 13 })
 local fullCoverF, fullCover = __TH.coverBox(full, 200, UDim2.new(0.5, 0, 0, 58), Vector2.new(0.5, 0)); fullCoverF.ZIndex = 13
-local fullTitle = __TH.label(full, { Text = "", Size = 20, Bold = true, Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 22, 1, -146), Dim = UDim2.new(1, -44, 0, 28), Z = 13 })
-local fullSub = __TH.label(full, { Text = "", Size = 13, Color = __TH.C.sub, Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 22, 1, -122), Dim = UDim2.new(1, -44, 0, 20), Z = 13 })
-local fullTrack = __TH.new("Frame", { BackgroundColor3 = __TH.C.row, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 22, 1, -98), Size = UDim2.new(1, -44, 0, 5), ZIndex = 13 }, full)
+local fullTitle = __TH.label(full, { Text = "", Size = 20, Bold = true, Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 22, 1, -180), Dim = UDim2.new(1, -44, 0, 28), Z = 13 })
+local fullSub = __TH.label(full, { Text = "", Size = 13, Color = __TH.C.sub, Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 22, 1, -156), Dim = UDim2.new(1, -44, 0, 20), Z = 13 })
+local fullTrack = __TH.new("Frame", { BackgroundColor3 = __TH.C.row, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 22, 1, -132), Size = UDim2.new(1, -44, 0, 5), ZIndex = 13 }, full)
 __TH.corner(fullTrack, 3)
 local fullFill = __TH.new("Frame", { BackgroundColor3 = __TH.C.crimson, BorderSizePixel = 0, Size = UDim2.fromScale(0, 1), ZIndex = 14 }, fullTrack); __TH.corner(fullFill, 3)
 local fullKnob = __TH.new("Frame", { BackgroundColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(12, 12), ZIndex = 15 }, fullTrack); __TH.corner(fullKnob, 6)
 local fullHit = __TH.new("TextButton", { Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.new(1, 0, 0, 26), ZIndex = 16, AutoButtonColor = false }, fullTrack)
-local tCur = __TH.label(full, { Text = "0:00", Size = 11, Color = __TH.C.sub, Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 22, 1, -84), Dim = UDim2.fromOffset(60, 16), Z = 13 })
-local tEnd = __TH.label(full, { Text = "0:00", Size = 11, Color = __TH.C.sub, Anchor = Vector2.new(1, 1), Pos = UDim2.new(1, -22, 1, -84), Dim = UDim2.fromOffset(60, 16), AlignX = Enum.TextXAlignment.Right, Z = 13 })
+local tCur = __TH.label(full, { Text = "0:00", Size = 11, Color = __TH.C.sub, Anchor = Vector2.new(0, 1), Pos = UDim2.new(0, 22, 1, -118), Dim = UDim2.fromOffset(60, 16), Z = 13 })
+local tEnd = __TH.label(full, { Text = "0:00", Size = 11, Color = __TH.C.sub, Anchor = Vector2.new(1, 1), Pos = UDim2.new(1, -22, 1, -118), Dim = UDim2.fromOffset(60, 16), AlignX = Enum.TextXAlignment.Right, Z = 13 })
 local scrubbing = false
 local function bindSeek(hit, trackF, onVisual)
 	local active
@@ -2299,11 +2327,6 @@ bindSeek(fullHit, fullTrack, function(r) fullFill.Size = UDim2.fromScale(r, 1); 
 local ctl = __TH.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -22), Size = UDim2.new(1, -30, 0, 52), ZIndex = 13 }, full)
 local ctlScale = __TH.new("UIScale", { Scale = 1 }, ctl)
 __TH.listLayout(ctl, 7, Enum.FillDirection.Horizontal, Enum.HorizontalAlignment.Center)
-local volState, volLevels, volIcons = 1, { 1, 0.5, 0 }, { "volume-2", "volume-1", "volume-x" }
-local volIco
-_, volIco = __TH.iconBtn(ctl, "volume-2", 40, UDim2.new(), function()
-	volState = volState % 3 + 1; __TH.sound.Volume = volLevels[volState]; volIco.Image = __TH.Icons[volIcons[volState]]
-end, { Color = __TH.C.row, Transparency = 0.3, Order = 1, Z = 14, Scale = 0.5 })
 local fShuffle = __TH.iconBtn(ctl, "shuffle", 40, UDim2.new(), function() __TH.Player.setShuffle(not __TH.Player.shuffle) end, { Color = __TH.C.row, Transparency = 0.3, Order = 2, Z = 14, Scale = 0.5 })
 __TH.iconBtn(ctl, "skip-back", 40, UDim2.new(), function() __TH.Player.advance(-1, false) end, { Color = __TH.C.row, Transparency = 0.3, Order = 3, Z = 14, Scale = 0.5 })
 local _, fPlayIcon = __TH.iconBtn(ctl, "play", 52, UDim2.new(), function() __TH.Player.toggle() end, { Color = Color3.new(1, 1, 1), Hover = __TH.C.gold, IconColor = Color3.new(0, 0, 0), Order = 4, Z = 14, Scale = 0.5 })
@@ -2312,9 +2335,46 @@ local fRepAll = __TH.iconBtn(ctl, "repeat", 40, UDim2.new(), function() __TH.Pla
 local fRepOne = __TH.iconBtn(ctl, "repeat-1", 40, UDim2.new(), function() __TH.Player.setRepeatOne(not __TH.Player.repeatOne) end, { Color = __TH.C.row, Transparency = 0.3, Order = 7, Z = 14, Scale = 0.5 })
 playIcons[#playIcons + 1] = fPlayIcon
 shuffleBtns[#shuffleBtns + 1] = fShuffle; repAllBtns[#repAllBtns + 1] = fRepAll; repOneBtns[#repOneBtns + 1] = fRepOne
+do -- volume row: speaker = mute, drag the bar, or type 0-100
+	local row = __TH.new("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 16, 1, -82), Size = UDim2.new(1, -32, 0, 28), ZIndex = 13 }, full)
+	local track = __TH.new("Frame", { BackgroundColor3 = __TH.C.row, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 40, 0.5, 0), Size = UDim2.new(1, -96, 0, 5), ZIndex = 13 }, row)
+	__TH.corner(track, 3)
+	local fill = __TH.new("Frame", { BackgroundColor3 = __TH.C.crimson, BorderSizePixel = 0, Size = UDim2.fromScale(1, 1), ZIndex = 14 }, track); __TH.corner(fill, 3)
+	local knob = __TH.new("Frame", { BackgroundColor3 = Color3.new(1, 1, 1), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(12, 12), ZIndex = 15 }, track); __TH.corner(knob, 6)
+	local hit = __TH.new("TextButton", { Text = "", BackgroundTransparency = 1, AutoButtonColor = false, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(1, 0, 0, 26), ZIndex = 16 }, track)
+	local box = __TH.new("TextBox", { BackgroundColor3 = __TH.C.row, TextColor3 = __TH.C.text, Font = Enum.Font.GothamBold, TextSize = 12, ClearTextOnFocus = false,
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(44, 24), ZIndex = 14 }, row)
+	__TH.corner(box, 6)
+	local icon
+	local lastAudible = 100
+	local function paint()
+		local v = __TH.Player.getVolume()
+		if v > 0 then lastAudible = v end
+		fill.Size = UDim2.fromScale(v / 100, 1); knob.Position = UDim2.fromScale(v / 100, 0.5)
+		box.Text = tostring(v)
+		icon.Image = __TH.Icons[v == 0 and "volume-x" or v <= 50 and "volume-1" or "volume-2"]
+	end
+	local function set(v) __TH.Player.setVolume(v); paint() end
+	_, icon = __TH.iconBtn(row, "volume-2", 28, UDim2.new(0, 0, 0, 0), function()
+		set(__TH.Player.getVolume() > 0 and 0 or lastAudible)
+	end, { Color = __TH.C.row, Transparency = 0.3, Z = 14, Scale = 0.55 })
+	local active
+	local function drag(i)
+		local w = track.AbsoluteSize.X
+		if w > 0 then set(math.clamp((i.Position.X - track.AbsolutePosition.X) / w, 0, 1) * 100) end
+	end
+	hit.InputBegan:Connect(function(i) if __TH.isPointer(i) then active = i; drag(i) end end)
+	__TH.track(__TH.UIS.InputChanged:Connect(function(i) if active and __TH.isMove(i, active) then drag(i) end end))
+	__TH.track(__TH.UIS.InputEnded:Connect(function(i) if i == active then active = nil end end))
+	box.FocusLost:Connect(function() set(box.Text) end) -- non-numbers are ignored and repainted
+	__TH.track(function() active = nil end)
+	table.insert(__TH.Player.listeners, paint) -- keeps the row right when set through the API
+	paint()
+end
+
 local function layoutFull()
 	local sz = full.AbsoluteSize
-	local s = math.clamp(math.min(sz.X * 0.55, sz.Y - 310), 0, 300)
+	local s = math.clamp(math.min(sz.X * 0.55, sz.Y - 344), 0, 300)
 	fullCoverF.Visible = s >= 80
 	fullCoverF.Size = UDim2.fromOffset(s, s)
 	ctlScale.Scale = math.clamp((sz.X - 26) / 360, 0.68, 1)
@@ -2644,6 +2704,8 @@ syncPlayerUI()
 
 --========================== 15. PUBLIC API ==========================
 local MusicAPI = {}
+function MusicAPI:SetVolume(v) local ok = __TH.Player.setVolume(v); if ok then __TH.emit() end return ok end
+function MusicAPI:GetVolume() return __TH.Player.getVolume() end
 function MusicAPI:AddSong(args) local s, e = __TH.Lib.addSong(args); if s then refreshHome() end return s, e end
 function MusicAPI:CreatePlaylist(args) local p, e = __TH.Lib.createPlaylist(args); if p then refreshHome() end return p, e end
 function MusicAPI:AddExistingSong(song, playlistId) return __TH.Lib.addExisting(song, playlistId) end -- rejects other creators' songs
@@ -2704,7 +2766,7 @@ mainTab:AddButton({ Name = "Destroy hub", Description = "Stop music, delete cach
 __TH.Hub:AddSocialPresets(__TH.CONFIG.SOCIAL_LINKS)
 
 __TH.genv.__ToxicHub = __TH.Hub
-__TH.loadData(); __TH.Lib.cleanupEmptyPublic(); loadSpotifySession(); __TH.initImageCache(); __TH.Lib.allSong(); refreshHome(); showView("home")
+__TH.loadData(); __TH.Player.setVolume(__TH.Player.getVolume()); __TH.emit(); __TH.Lib.cleanupEmptyPublic(); loadSpotifySession(); __TH.wipeMedia(); __TH.initImageCache(); __TH.Lib.allSong(); refreshHome(); showView("home")
 task.spawn(__TH.Lib.syncDirty)
 task.spawn(__TH.RealtimeStart)
 if not __TH.CAP.request then __TH.notify("Executor", "request/http_request missing: Supabase + URL songs disabled", 6) end
